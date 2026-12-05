@@ -407,6 +407,7 @@ internal class AgentApp
             IReadOnlyList<string> queuedSteeringComments = [];
             var turnHistoryStart = history.Count;
             var turnCompleted = false;
+            var turnMadeProgress = false;
             try
             {
                 if (goal?.IsActive == true)
@@ -419,7 +420,11 @@ internal class AgentApp
                         history,
                         ct,
                         mailbox.TakeAll,
-                        () => conversation.Save(history),
+                        () =>
+                        {
+                            turnMadeProgress = true;
+                            conversation.Save(history);
+                        },
                         streaming: !opts.NoStream,
                         maybeCompact: CompactHistoryIfNeeded));
                     var (response, tokenCount) = turn.Result;
@@ -476,11 +481,17 @@ internal class AgentApp
             }
             catch (OperationCanceledException)
             {
-                AnsiConsole.MarkupLine("[dim]Cancelled.[/]\n");
-                // Remove all messages from the last user message onward,
-                // including any partial tool calls/results that were added
-                RollbackToLastUserMessage(history);
+                if (ApplyCancelledTurn(history, turnMadeProgress))
+                    AnsiConsole.MarkupLine("[dim]Cancelled. Your request and the completed tool results were kept; type 'continue' to resume or give new instructions.[/]\n");
+                else
+                    AnsiConsole.MarkupLine("[dim]Cancelled.[/]\n");
                 conversation.Save(history);
+            }
+            catch (ToolLoopDetectedException ex)
+            {
+                AnsiConsole.MarkupLine($"[yellow]{ex.Message.EscapeMarkup()}[/]");
+                conversation.Save(history);
+                AnsiConsole.MarkupLine("[dim]Your request and the completed tool results were kept; give new guidance or type 'continue'.[/]\n");
             }
             catch (ReasoningLoopDetectedException ex)
             {
@@ -783,6 +794,22 @@ internal class AgentApp
                                t.Equals("ctx_read", StringComparison.OrdinalIgnoreCase) ||
                                t.Equals("ctx_summarize", StringComparison.OrdinalIgnoreCase) ||
                                t.Equals("ctx_stats", StringComparison.OrdinalIgnoreCase)) == true;
+    }
+
+    /// <summary>
+    /// Settles history after the user cancels a turn. Completed tool results
+    /// are already in history, and the unfinished model round or tool call
+    /// never reached it, so a turn that made progress is kept whole: a long
+    /// task survives being interrupted. Cancelling before any progress
+    /// withdraws the user's message instead. Returns true if the turn was kept.
+    /// </summary>
+    internal static bool ApplyCancelledTurn(List<ChatMessage> history, bool turnMadeProgress)
+    {
+        if (turnMadeProgress)
+            return true;
+
+        RollbackToLastUserMessage(history);
+        return false;
     }
 
     /// <summary>

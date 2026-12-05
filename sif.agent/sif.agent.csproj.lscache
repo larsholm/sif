@@ -100,6 +100,7 @@ Services/
  TerminalInputClassifier.cs
  TerminalInputLayout.cs
  ThinkingTagStreamParser.cs
+ ToolLoopDetector.cs
  ToolRegistry.cs
  ToolSchemas.cs
  UiService.cs

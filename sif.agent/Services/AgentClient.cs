@@ -394,6 +394,8 @@ internal class AgentClient
         var malformedToolCallRetries = 0;
         var emptyResponseRetries = 0;
         var contextOverflowRetries = 0;
+        var toolLoopDetector = new ToolLoopDetector();
+        var toolLoopNudged = false;
 
         void RebuildRequestFromCompactedHistory()
         {
@@ -534,6 +536,7 @@ internal class AgentClient
                             call.ToolCall.FunctionName,
                             call.ArgumentsJson)).ToArray()));
 
+                    ToolLoop? detectedToolLoop = null;
                     for (var toolIndex = 0; toolIndex < toolCalls.Count; toolIndex++)
                     {
                         var normalizedCall = toolCalls[toolIndex];
@@ -597,6 +600,10 @@ internal class AgentClient
                         toolTime += toolSw.Elapsed;
                         toolCallCount++;
 
+                        // Compare raw results: stored large results get a fresh
+                        // context id each time and would never look repeated.
+                        detectedToolLoop = toolLoopDetector.Record(toolName, argsJson, toolResult) ?? detectedToolLoop;
+
                         if (!string.IsNullOrEmpty(normalizedCall.Warning))
                             toolResult = normalizedCall.Warning + "\n\n" + toolResult;
 
@@ -641,6 +648,23 @@ internal class AgentClient
                             messages.Add(OpenAI.Chat.ChatMessage.CreateUserMessage(steeringMessage));
                             requestMessages.Add(new ModelRequestMessage("user", steeringMessage));
                         }
+                    }
+
+                    if (detectedToolLoop is not null)
+                    {
+                        // Nudge once; if the model keeps repeating itself after
+                        // that, stop the turn with its progress kept in history.
+                        if (toolLoopNudged)
+                            throw new ToolLoopDetectedException(detectedToolLoop);
+
+                        toolLoopNudged = true;
+                        toolLoopDetector.Reset();
+                        var nudge = detectedToolLoop.BuildNudge();
+                        AnsiConsole.MarkupLine($"\n[yellow]Loop guard: the model made {detectedToolLoop.Describe().EscapeMarkup()} with an unchanged result; telling it to change approach.[/]");
+                        history.Add(new ChatMessage("user", nudge));
+                        onHistoryChanged?.Invoke();
+                        messages.Add(OpenAI.Chat.ChatMessage.CreateUserMessage(nudge));
+                        requestMessages.Add(new ModelRequestMessage("user", nudge));
                     }
 
                     // Continue the loop to get the next response.
