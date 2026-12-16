@@ -1,67 +1,46 @@
-# sif agent
+# sif
 
 <p align="center">
   <img src="assets/sif.jpg" alt="Sif" width="720">
 </p>
 
-`sif` is a lightweight BYOK coding assistant written in C#. It works with OpenAI-compatible APIs, local model servers, and a small set of built-in tools for reading, editing, searching, serving, and inspecting local context.
-
-**C# is a first-class citizen** — the built-in Roslyn tools let the agent analyze solutions and projects directly using the .NET Compiler Platform.
-
-## Highlights
-
-- **Interactive** - run `sif` to start a coding session.
-- **Local model friendly** - use vLLM, Ollama, LM Studio, LiteLLM, OpenAI, or any compatible endpoint.
-- **Tool calling** - enable shell, file, context, sleep, static server, diagnostics, and Roslyn tools.
-- **C# as a first-class citizen** - the built-in Roslyn tools let the agent analyze C# solutions directly — find symbols across projects, and inspect compiler diagnostics — without leaving the chat.
-- **MCP servers** - connect to Model Context Protocol servers over stdio, HTTP, streamable HTTP, or SSE.
-- **Context store** - large tool outputs are stored out-of-band and can be searched or read back by handle.
-- **History compaction** - long chats are summarized automatically using the model's advertised context window when available.
-- **Crash recovery and resume** - chat context is saved after every conversation update; restart and resume an interrupted session, or use `/resume` to pick a prior chat without loading every history first.
-- **VS Code context** - the companion extension exposes active editor, cursor, and selection context to `sif`.
-- **Skills** - reusable markdown instructions can be loaded from project or user skill folders.
-- **Persistent config** - store model, endpoint, tool, reasoning, and compaction settings in `~/.sif/sif-agent.json`.
-- **Model profiles** - save multiple named endpoint/model presets and switch between them with `sif models switch` or the `/model` chat command.
-- **Secure API key storage** - API keys can be stored in OS credential stores (Windows Credential Manager, macOS Keychain, Linux libsecret) instead of plaintext config files. Use `sif secure migrate` to move keys to secure storage.
-
-## Requirements
-
-- [.NET 10 SDK](https://dotnet.microsoft.com/download)
-- An OpenAI-compatible API endpoint
-- Unix-like shells: `curl`, `tar`, and `zip`
-- Windows PowerShell
-
-## Install
-
-Install the released .NET tool from nuget.org:
+`sif` is a coding agent for your terminal, written in C# and built with local models in mind. Point it at LM Studio, Ollama, vLLM, or any other OpenAI-compatible endpoint, and it can read, edit, search, and run code in your project.
 
 ```sh
 dotnet tool install --global sif.agent
+sif
 ```
 
-Update an existing install:
+## Highlights
+
+- **Stops models going in circles.** Local models sometimes repeat the same reasoning or rerun the same failing command. `sif` detects both, tells the model to change approach, and stops the turn if the same tool calls keep repeating.
+- **Works until the job is done.** `/goal all tests pass` keeps the agent going turn after turn. A separate model request checks the evidence after each turn and decides whether the goal is met.
+- **Fits long sessions into small context windows.** `sif` detects the model's context window where the server reports it and summarizes older history before it fills up. Large tool results are stored on disk, where the model can search them.
+- **Understands C#.** Roslyn tools find symbols and report compiler errors using your real solution and project files.
+- **Sees what you see in VS Code.** The companion extension shares your open file, cursor, selection, and debug console output.
+- **Checks shell commands before running them.** Every command in a line is checked, including those inside pipes, `$(...)`, and `sh -c`. Unknown commands need your approval, and destructive ones such as `git reset --hard` ask every time.
+
+`sif` also supports [MCP servers](#mcp-servers), [skills](#skills), [model profiles](#models-and-profiles), and [resuming saved chats](#saved-chats).
+
+## Install
+
+You need the [.NET 10 SDK](https://dotnet.microsoft.com/download) and an OpenAI-compatible endpoint.
 
 ```sh
-dotnet tool update --global sif.agent
+dotnet tool install --global sif.agent   # install
+sif update                               # update
+sif vscode install                       # add the VS Code extension (optional)
+sif uninstall                            # remove sif and the extension
 ```
 
-The `sif` command will be available in your PATH after the .NET global tools directory is on your shell path.
+The first time you run `sif`, a setup wizard asks for your endpoint, model, and tools. Run `sif setup` to change them later.
 
-`sif update` also uses the NuGet feed by default, and `AGENT_AUTO_UPDATE_SOURCE` can point updates at another NuGet feed URL or a local folder containing `sif.agent` packages.
+<details>
+<summary>Install the latest <code>main</code> from source</summary>
 
-Releases are published from Git tags like `v1.2.3` via GitHub Actions. The publish workflow uses NuGet trusted publishing, so nuget.org must have a trusted publisher policy for this repository and workflow.
-
-Install the companion VS Code extension:
+Linux and macOS (requires `curl`, `tar`, and `zip`):
 
 ```sh
-sif vscode install
-```
-
-The first-run setup wizard also offers to install the extension. If VS Code is already running, restart it after installing the extension.
-
-The source installers remain available for installing from the latest `main` branch. Linux/macOS:
-
-```bash
 curl -fsSL https://raw.githubusercontent.com/larsholm/sif/main/install.sh | bash
 ```
 
@@ -71,165 +50,161 @@ Windows PowerShell:
 irm https://raw.githubusercontent.com/larsholm/sif/main/install.ps1 | iex
 ```
 
-These download the latest `main` archive, build the agent, install it as a global .NET tool, and install the companion VS Code extension into `~/.vscode/extensions`. Set `VSCODE_EXTENSIONS=/path/to/extensions` before running `sif vscode install` or the source installer to target another VS Code-compatible extensions directory.
+Both scripts also install the VS Code extension into `~/.vscode/extensions`. Set `VSCODE_EXTENSIONS` to use another directory.
 
-On first launch, `sif` opens a setup wizard for the API base URL, optional API key, model, tools, and thinking/reasoning display. The wizard fetches available models from the configured endpoint when possible and falls back to manual model entry if the endpoint cannot be queried. Run `sif setup` any time to update those values. Chat startup also probes model metadata for context-window size when the endpoint exposes it.
-
-For local development from a checked-out repository:
-
-```bash
-./sif.agent/build.sh install
-```
-
-On Windows, run `.\install.ps1` from the repository root.
+</details>
 
 ## Quick Start
 
-```bash
+```sh
 # Start an interactive chat
 sif
 
-# Use a specific endpoint and model
+# Choose an endpoint and model for this session
 sif -u http://localhost:11434/v1 -m llama3.2
 
 # Run one prompt and exit
 sif complete "Explain async/await in C#"
 
-# Pipe a prompt from stdin
+# Read the prompt from stdin
 cat prompt.txt | sif complete -
 ```
 
-## Tools
+Common local endpoints:
 
-Tools can be enabled with `--tools`, `AGENT_TOOLS`, or persistent config. The CLI flag has highest priority, then `AGENT_TOOLS`, then `~/.sif/sif-agent.json`.
+| Server | Default base URL |
+|--------|------------------|
+| LM Studio | `http://localhost:1234/v1` |
+| Ollama | `http://localhost:11434/v1` |
+| vLLM | `http://localhost:8000/v1` |
+| LiteLLM | `http://localhost:4000` |
 
-The default tool set is:
+## Using Chat
 
-```text
-bash,read,edit,write,sleep,serve,context
-```
+### Steer the agent while it works
 
-Available tools:
+- Type `btw <comment>` to pass on a comment at the next tool call, without interrupting.
+- Type anything else to interrupt and continue the task with your new instruction.
+- Press `Escape` to stop the current turn.
 
-| Tool | Description |
-|------|-------------|
-| `bash` | Execute allowed shell commands. Uses Bash on Unix-like systems and PowerShell on Windows. Every command in a line is checked, including those after `&&`, `|` and `;`, inside `$(...)`, and wrapped by `xargs`, `env`, `timeout`, `find -exec` or `sh -c`. Unknown commands ask for approval (once, for the session, or always); `sudo` and destructive patterns such as `rm -rf ~`, `git push --force` or `git reset --hard` always ask, one call at a time |
-| `read` | Read file contents |
-| `edit` | Edit files by replacing exact text |
-| `write` | Create or overwrite files |
-| `sleep` | Pause briefly before continuing or retrying |
-| `serve` | Start a local static HTTP server for a directory |
-| `context` | Enable `ctx_index`, `ctx_search`, `ctx_read`, `ctx_summarize`, and `ctx_stats` |
-| `diagnostics` | Inspect sif configuration, `AGENT_` environment variables, and chat history |
-| `roslyn` | C# analysis via Roslyn — `roslyn_find_symbols` and `roslyn_get_diagnostics` (requires [Roslyn Analyzers](https://learn.microsoft.com/en-us/dotnet/csharp/roslyn-sdk/)) |
+Press `Alt+Enter` to insert a newline in your message.
 
-```bash
-# Use the default tool set explicitly
-sif --tools bash,read,edit,write,sleep,serve,context
+### Goals
 
-# Add runtime diagnostics for this session
-sif --tools bash,read,edit,write,sleep,serve,context,diagnostics
-
-# Enable tools through the environment
-export AGENT_TOOLS=bash,read,edit,write,context,diagnostics
-sif
-
-# Store tools persistently
-sif config --set TOOLS=bash,read,edit,write,context,diagnostics
-sif
-```
-
-When `context` is enabled, large local and MCP tool results are stored under `~/.sif/context/` and replaced in model context with a compact handle such as `ctx_abc123`. The model can then call `ctx_search` for focused snippets or `ctx_read` for a specific stored result. Defaults are sized for large local-model contexts: `read` returns up to 1,000 lines by default, shell output returns up to 24,000 characters, `ctx_read` returns up to 32,000 characters, and automatic context storage starts above 60,000 characters.
-
-Before every model request, including follow-up requests after tool calls, `sif` checks whether chat history should be compacted. It summarizes older messages with bounded, non-thinking requests and reports per-chunk progress, stores the raw compacted history and summary in the context store, and keeps the system prompt plus the most recent messages in active history. A previous summary is folded into the new one. The kept messages (up to four, plus the latest user message) are limited to about 30% of the smaller of the compaction threshold and the model's input budget, or 15% when compacting after the context window filled up; the excess of an oversized kept message is moved to the context store with a `ctx_` handle. Run `/compact` to compact on demand. The check uses the complete request size (messages, tool calls, and tool schemas), a conservative token estimate, and reserved output space so an explicit history threshold cannot crowd out the next response. On startup, `sif` probes OpenAI-compatible model metadata and LM Studio's native model endpoints for the loaded context window. If the provider reports a context window and the threshold is still the built-in default, compaction starts at about 60% of that window. Set `AGENT_COMPACTION_THRESHOLD` or `sif config --set COMPACTION_THRESHOLD=<tokens>` to override the history threshold, or set it to `0` to disable compaction entirely.
-
-## Saved Conversations
-
-Interactive chats are saved under `~/.sif/conversations/` after every context update, including user messages, assistant responses, tool results, clears, system-prompt changes, and compaction. Their referenced large-context blobs are retained under `~/.sif/context/`, so `ctx_*` handles continue to work after a resume. If `sif` exits unexpectedly, the next chat startup in the same working directory offers to resume the most recent unfinished session.
-
-Use `/resume` in an interactive chat to choose a saved session with the arrow keys. That menu reads only lightweight session metadata; the message history is loaded only after you select one. `/resume <id>` also works with full IDs and unique ID prefixes. A normally exited session remains available for later resume as well.
-
-The startup recovery prompt and `/resume` menu show a short title derived from the first user message, alongside the timestamp and message count. Titles are saved with session metadata and kept as the conversation continues or is compacted. Older chats use their saved message preview as a title.
-
-Sessions that contain only startup configuration or system messages are omitted from resume and crash-recovery prompts. Older session metadata is classified once from its saved history and then upgraded, keeping subsequent resume menus metadata-only.
-
-## Goals
-
-Use `/goal <condition>` for substantial work with a verifiable end state:
+Use `/goal <condition>` for work with an end state that can be checked:
 
 ```text
 /goal all tests in sif.agent.tests pass
 ```
 
-The condition starts a turn immediately. After each completed turn, Sif makes a separate tool-free request to the current model to judge the condition against evidence in the conversation. A `not_met` verdict starts another turn with the evaluator's reason as guidance; `met` or `impossible` ends the automatic loop. After three consecutive turns without tool use, Sif pauses automatic continuation and leaves the goal active for user guidance. If an LM Studio backend crashes or unloads during evaluation, Sif waits for the runtime, requests the configured model through LM Studio's model-management API when necessary, and retries evaluation before continuing.
+The agent starts immediately. After each turn, a separate request to the same model, without tools, judges the condition from the evidence in the conversation. The loop ends when the goal is met or judged impossible, and pauses after three turns in a row without tool use.
 
-Run `/goal` to inspect its status and latest evaluator reason, or `/goal clear` to stop it. Active goals are stored with saved conversations and restored by `/resume`; their timer and counters restart when resumed. Escape stops the current turn without clearing the goal, while `/clear` clears both conversation history and the active goal.
+`/goal` shows the status and `/goal clear` stops it. `Escape` stops only the current turn and keeps the goal. Goals are saved with the chat and restored by `/resume`.
 
-The `diagnostics` tool is for inspecting sif's runtime state only. It is not a debugger and does not launch, attach to, or manage .NET debug adapter sessions. There is also a legacy `debug` tool alias for the same diagnostics behavior.
+### Saved chats
 
-Sif streams model output, including thinking/reasoning deltas exposed by compatible providers, while accumulating any tool calls before executing them. Thinking and reasoning display works for OpenAI o-series models and Qwen3.x models via vLLM. If a reasoning stream enters a substantial exact repetition loop, Sif automatically stops that generation and asks the model to continue using the configured loop-detected message.
-
-## C# Development with Roslyn
-
-Because `sif` is written in C#, it has deep native support for C# development through the **Roslyn** tool set. When enabled, the agent can inspect your C# solutions and projects using the .NET Compiler Platform (Roslyn) directly — no external tools or MCP servers needed.
-
-Enable the Roslyn tools alongside your default set:
-
-```bash
-sif --tools bash,read,edit,write,sleep,serve,context,roslyn
-
-# Or persistently
-sif config --set TOOLS=bash,read,edit,write,sleep,serve,context,roslyn
-```
-
-The Roslyn tool set provides two tools:
-
-| Tool | Description |
-|------|-------------|
-| `roslyn_find_symbols` | Search for declarations of a symbol (class, method, property, etc.) across all projects in a `.sln` file. Returns the symbol name, kind, and source location. |
-| `roslyn_get_diagnostics` | Compile a `.csproj` or `.sln` and surface all compiler diagnostics — errors, warnings, and information messages — with their severity, code, and source location. |
-
-### Example usage
-
-In a chat session, you can ask the agent to:
-
-- **Find where a class is defined**: _"Find the `Program` class in `MyApp.sln`"_
-- **Check for compile errors**: _"Run diagnostics on `MyApp/MyApp.csproj`"_
-- **Locate a method across projects**: _"Find all declarations of `ConnectAsync` in `sif.sln`"_
-
-The Roslyn tools use `MSBuildWorkspace` to load real project references and compilation contexts, so they respect your actual project configuration, targets, and imports — the same way Visual Studio or `dotnet build` would.
-
-## Secure API Key Storage
-
-By default, API keys are stored in plaintext in `~/.sif/sif-agent.json`. For better security, `sif` supports storing API keys in OS-native credential stores:
-
-- **Windows**: Windows Credential Manager (DPAPI)
-- **macOS**: Keychain (via `security` command)
-- **Linux**: libsecret (via `secret-tool`) with encrypted file fallback
+Chats are saved to `~/.sif/conversations/` as you go. If `sif` exits unexpectedly, it offers to resume the unfinished chat the next time you start it in the same directory. Use `/resume` to choose any saved chat, or `/resume <id>` to open one directly.
 
 ### Commands
 
-```bash
-# Check secure storage status
-sif secure
+| Command | Description |
+|---------|-------------|
+| `/goal [condition\|clear]` | Set, show, or clear the goal |
+| `/model` | Choose a saved profile or a model from your providers |
+| `/model <name>` | Switch to a profile; clears the conversation |
+| `/model list` | List profiles |
+| `/resume [id]` | Resume a saved chat |
+| `/compact` | Summarize older history now; requires the `context` tool |
+| `/clear` | Clear the conversation and active goal |
+| `/sys <prompt>` | Change the system prompt |
+| `/context` | Show what was sent in the last model request |
+| `/context help` | List commands for inspecting and trimming context |
+| `/vscode` | Show the detected editor context |
+| `/debug [latest\|list]` | Show recent errors |
+| `/help` | Show help |
+| `/quit` | Exit |
 
-# Migrate API key from plaintext config to secure storage
-sif secure migrate
+## Tools
 
-# Restore API key from secure storage back to plaintext config (for troubleshooting)
-sif secure restore
+| Tool | Default | Description |
+|------|:-------:|-------------|
+| `bash` | ✓ | Run shell commands, using Bash on Linux and macOS and PowerShell on Windows |
+| `read` | ✓ | Read files |
+| `edit` | ✓ | Replace exact text in a file |
+| `write` | ✓ | Create or overwrite a file |
+| `sleep` | ✓ | Wait before continuing or retrying |
+| `serve` | ✓ | Serve a directory over local HTTP; requires Python |
+| `context` | ✓ | Store, search, read, and summarize large results |
+| `roslyn` | | Analyze C# solutions and projects |
 
-# Clear API key from secure storage
-sif secure clear
+Set the full list of tools for one session or save it:
+
+```sh
+sif --tools bash,read,edit,write,context,roslyn
+sif config --set TOOLS=bash,read,edit,write,context,roslyn
 ```
 
-After running `sif secure migrate`, the API key is removed from the plaintext config file and stored securely. The `UseSecureApiKeyStorage: true` setting is added to your config to indicate that the key should be loaded from secure storage.
+### Shell approvals
 
-Note: The current implementation secures the default API key. API keys stored in model profiles are not yet migrated to secure storage.
+Common development commands are allowed by default. When the agent runs an unknown one, you can allow it once, for the session, or always. `sudo` and destructive commands can only be allowed one call at a time.
+
+When input or output is redirected, `sif` cannot ask, so commands that need approval are denied.
+
+### C# and Roslyn
+
+With `roslyn` enabled, the agent gets two tools that load a `.sln` or `.csproj` through MSBuild:
+
+- `roslyn_find_symbols` finds where a class, method, property, or other symbol is declared.
+- `roslyn_get_diagnostics` reports compiler errors and warnings with their locations.
+
+If you use the VS Code extension, `sif` also includes the nearest declaration and any syntax errors when a C# file is open, even without the `roslyn` tool.
+
+### Context and compaction
+
+Both features need the `context` tool, which is on by default. If you set your own tool list, include it.
+
+Tool results over 60,000 characters are stored in `~/.sif/context/`. The model receives a short handle such as `ctx_abc123` and can search or read the stored result.
+
+Before each model request, `sif` checks the size of the conversation and summarizes older messages if needed, keeping the most recent ones. This starts at about 60% of the detected context window, up to 180,000 tokens. Set `COMPACTION_THRESHOLD` to choose your own limit, or to `0` to turn off automatic compaction.
+
+## Models and Profiles
+
+Save endpoint and model combinations as profiles:
+
+```sh
+sif models add ollama --url http://localhost:11434/v1 --model llama3.2
+sif models add studio --url http://localhost:1234/v1   # choose from the server's models
+sif models                                             # list profiles
+sif models switch                                      # search profiles and available models
+sif models switch ollama                               # switch directly
+sif models remove ollama
+```
+
+`sif models add` also accepts `--key`, `--compact` for a compaction threshold, and `--timeout` in seconds. The model picker marks unloaded models when LM Studio or Ollama reports their status.
+
+### API keys
+
+API keys are stored as plain text in `~/.sif/sif-agent.json` by default. On macOS and Linux, you can move them to secure storage:
+
+```sh
+sif secure migrate
+sif secure status
+```
+
+macOS uses Keychain. Linux uses libsecret through `secret-tool`, or an AES-encrypted file if that is not available.
+
+> [!WARNING]
+> Do not run `sif secure migrate` on Windows yet. It removes the key from the config file, but `sif` cannot read it back from Credential Manager. Use the config file or `AGENT_API_KEY` instead.
+
+## VS Code
+
+Run `sif vscode install`, restart VS Code, and start `sif` in a new integrated terminal or with the `sif: Start Chat With Editor Context` command. Use `/vscode` in chat to check what `sif` can see.
+
+See the [extension README](https://github.com/larsholm/sif/blob/main/sif.vscode/README.md) for its commands and settings.
 
 ## MCP Servers
 
-`sif` can connect to Model Context Protocol servers configured in `~/.sif/sif-agent.json`. MCP tools are listed at startup and exposed to the model alongside local tools.
+Add servers to `~/.sif/sif-agent.json`:
 
 ```json
 {
@@ -237,246 +212,65 @@ Note: The current implementation secures the default API key. API keys stored in
     "filesystem": {
       "Type": "stdio",
       "Command": "npx",
-      "Args": ["-y", "@modelcontextprotocol/server-filesystem", "/home/lars/source"]
+      "Args": ["-y", "@modelcontextprotocol/server-filesystem", "/path/to/project"]
     },
     "remote-tools": {
       "Type": "streamableHttp",
       "Url": "https://example.com/mcp",
-      "Headers": {
-        "Authorization": "Bearer TOKEN"
-      }
+      "Headers": { "Authorization": "Bearer TOKEN" }
     }
   }
 }
 ```
 
-Supported `Type` values are `stdio`, `http`, `streamableHttp`, `streamable-http`, and `sse`. Stdio servers use `Command`, `Args`, and optional `Env`; HTTP-based servers use `Url` and optional `Headers`. Set `Disabled` to `true` to keep a server in the config without connecting to it.
-
-## Configuration
-
-```bash
-# Show current configuration
-sif config
-
-# Run the setup wizard
-sif setup
-
-# Uninstall the global tool and companion VS Code extension
-sif uninstall
-
-# Set persistent values
-sif config --set BASE_URL=http://localhost:11434/v1
-sif config --set MODEL=llama3.2
-sif config --set TOOLS=bash,read,edit,write,context
-sif config --set THINKING_ENABLED=true
-sif config --set LOOP_DETECTED_MESSAGE="Try a different approach and continue"
-sif config --set COMPACTION_THRESHOLD=60000
-sif config --set MODEL_TIMEOUT_SECONDS=300
-```
-
-Configuration is loaded from `~/.sif/sif-agent.json`, then overridden by environment variables, then overridden by CLI flags.
-
-| Variable | Description | Default |
-|----------|-------------|---------|
-| `AGENT_BASE_URL` | OpenAI-compatible API base URL | `http://localhost:1234/v1` |
-| `AGENT_API_KEY` | API key, optional for local models | - |
-| `AGENT_MODEL` | Model name | `qwen3.6-27b-autoround` |
-| `AGENT_TOOLS` | Comma-separated list of tools | default tool set |
-| `AGENT_MAX_TOKENS` | Maximum output tokens | model default |
-| `AGENT_TEMPERATURE` | Sampling temperature | model default |
-| `AGENT_MODEL_TIMEOUT_SECONDS` | Model request network timeout in seconds | SDK default |
-| `AGENT_THINKING_ENABLED` | Enable model thinking or reasoning display | `true` |
-| `AGENT_LOOP_DETECTED_MESSAGE` | Message sent to the model after a reasoning loop is detected | `You were caught in a loop, please continue` |
-| `AGENT_COMPACTION_THRESHOLD` | Chat-history token threshold for automatic compaction; `0` disables it | 60% of the detected context window, capped at `180000`; otherwise `180000` |
-
-`AGENT_COMPACT_THRESHOLD` is accepted as a backwards-compatible alias for `AGENT_COMPACTION_THRESHOLD`.
-
-## Model Profiles
-
-`sif` can store multiple named model profiles in `~/.sif/sif-agent.json`, each with its own base URL, model, optional API key, and optional compaction threshold. Switch between them without re-running setup.
-
-```bash
-# List configured profiles (current one is marked)
-sif models
-
-# Add a profile
-sif models add ollama --url http://localhost:11434/v1 --model llama3.2
-sif models add local --url http://localhost:8020/v1 --model qwen3.6-27b-autoround --compact 60000 --timeout 300
-
-# Browse the provider's models interactively (or enter a model manually)
-sif models add studio --url http://localhost:1234/v1
-
-# Search saved profiles and models discovered from configured providers
-sif models switch
-
-# Switch the active profile
-sif models switch ollama
-
-# Remove a profile
-sif models remove ollama
-```
-
-`sif models add` accepts `--url`/`-u`, `--model`/`-m`, `--key`/`-k`, `--compact` (per-profile compaction threshold; falls back to the global setting when omitted), and `--timeout` (per-profile model request timeout in seconds).
-
-During setup, or when `--model` is omitted from an interactive `sif models add`, the model picker uses the provider's model list when available and always offers manual entry. Scripts still require `--model`.
-
-`sif models switch` and `/model` first let you choose a provider, with the current provider first. The next picker shows only that provider's saved profiles and discovered models, keeping local and commercial catalogs separate. Type to search; press Escape to go back to providers. With just one provider, its models open directly. Only the selected provider is queried. Choosing a discovered model saves a new profile using the existing provider. Saved profiles remain available if discovery fails.
-
-Models reported as unloaded appear in grey with an `(unloaded)` label and remain selectable. Load status is supported through LM Studio's native model lists and Ollama's running-model list. Providers without load metadata use neutral styling. Discovery does not load or unload models.
-
-During a chat session you can list and switch profiles inline. Switching clears the current conversation:
-
-```text
-/model              # search saved profiles and provider models
-/model list         # list profiles and show the current one
-/model switch local # switch to the "local" profile
-/model local        # shorthand for switching
-```
-
-## CLI Reference
-
-| Flag | Description |
-|------|-------------|
-| `-m, --model` | Model name |
-| `-u, --base-url` | API base URL |
-| `-k, --api-key` | API key |
-| `-s, --system` | System prompt |
-| `-t, --temperature` | Sampling temperature |
-| `-max, --max-tokens` | Maximum output tokens |
-| `--timeout` | Model request network timeout in seconds |
-| `-n, --no-stream` | Disable streaming output |
-| `--tools` | Enable tools, comma-separated |
-| `--thinking` | Enable model thinking or reasoning display |
-
-## Chat Commands
-
-During an interactive chat session:
-
-| Command | Description |
-|---------|-------------|
-| `/q`, `/quit`, `/exit` | Exit the chat session |
-| `/clear` | Clear conversation history and the active goal, keeping the system prompt |
-| `/goal <condition>` | Work autonomously until an independent evaluator confirms the condition |
-| `/goal` | Show the current or most recently completed goal |
-| `/goal clear` | Clear the active goal |
-| `/sys <prompt>` | Change the system prompt |
-| `/model` | Search and select a saved profile or provider model |
-| `/model list` | List model profiles and show the current one |
-| `/model <name>` | Switch to a model profile (clears conversation) |
-| `/compact` | Summarize older conversation history now, even below the compaction threshold or with automatic compaction disabled (requires the `context` tool) |
-| `/context` | Show the last model request and persisted-state summary |
-| `/context full` | Show the complete last model request, including tool schemas |
-| `/context history` | Show persisted conversation history |
-| `/context list` | List stored context entries |
-| `/context search <query>` | Search stored context entries |
-| `/context read <id> [query]` | Read a stored entry, optionally focused by query |
-| `/context delete <id>` | Delete a stored context entry |
-| `/context drop <count>` | Remove recent non-system chat messages |
-| `/context clear`, `/context clear history` | Clear conversation history, keeping the system prompt |
-| `/context clear-history` | Clear conversation history, keeping the system prompt |
-| `/context clear-store` | Delete stored context entries for this session |
-| `/context clear all` | Clear both chat history and stored context |
-| `btw <comment>` | While the agent is working, queue a steering comment for the next tool call |
-| `/vscode` | Show detected VS Code terminal/editor context |
-| `/debug` | Show recent errors (saved to a log, survives `/clear`) |
-| `/debug latest` | Show full details of the most recent error |
-| `/debug list` | Show recent error entries |
-| `/help` | Show help and options |
-
-In chat input, press `Alt+Enter` to insert a newline. Long input lines wrap in place and can be edited with the arrow, Home, End, Backspace, and Delete keys.
-
-While the agent is working, type `btw <comment>` (or `/btw <comment>`) and press Enter to queue a steering comment for the next tool call. Any other non-empty input interrupts the current request, keeps the original task, and resumes with that input as a new instruction. If no further tool call occurs, queued comments run immediately after the current turn.
-
-## VS Code Context
-
-When `sif` runs inside a VS Code integrated terminal, it detects that environment automatically. VS Code does not expose the active editor or selection to terminal child processes by default, so the companion extension writes live editor context to a small JSON file and exposes it through `SIF_VSCODE_CONTEXT_FILE` for new integrated terminals.
-
-| Variable | Description |
-|----------|-------------|
-| `SIF_VSCODE_CONTEXT_FILE` | JSON file containing live editor context |
-| `SIF_VSCODE_FILE` | Active editor file path or `file://` URI |
-| `SIF_VSCODE_LINE` | Active cursor line number |
-| `SIF_VSCODE_COLUMN` | Active cursor column number |
-| `SIF_VSCODE_SELECTED_TEXT` | Current selected text |
-| `SIF_VSCODE_SELECTED_TEXT_B64` | Current selected text as UTF-8 base64 |
-
-Use `/vscode` in chat to inspect what `sif` can see.
-
-The VS Code extension lives in `sif.vscode/`. For local development, open the repository in VS Code and run the extension host with that folder as the extension development path. The `sif: Start Chat With Editor Context` command opens a `sif` terminal and keeps the context file updated as the active editor, cursor, or selection changes. Regular integrated terminals opened after the extension activates also receive `SIF_VSCODE_CONTEXT_FILE`.
+`Type` can be `stdio`, `http`, `streamableHttp`, or `sse`. Stdio servers also accept `Env`. Set `Disabled` to `true` to keep a server in the config without connecting to it.
 
 ## Skills
 
-`sif` loads skill files at startup and appends them to the system prompt. Use skills for reusable instructions that should apply when a request matches the skill description.
+Skills are Markdown files with reusable instructions. `sif` loads them at startup from:
 
-Supported locations:
+- `.sif/skills/` in the current directory and every parent directory
+- `~/.sif/skills/`
 
-```text
-./.sif/skills/
-../.sif/skills/        # parent directories are checked up to filesystem root
-~/.sif/skills/
+Use either `my-skill.md` or `my-skill/SKILL.md`. The full text of every skill is added to the system prompt, so keep them short if your model has a small context window.
+
+## Configuration
+
+Run `sif config` to show your settings and `sif config --set KEY=value` to save one to `~/.sif/sif-agent.json`. Environment variables override saved settings, and command-line flags override both.
+
+| Key | Flag | Description | Default |
+|-----|------|-------------|---------|
+| `BASE_URL` | `-u`, `--base-url` | API base URL | `http://localhost:1234/v1` |
+| `API_KEY` | `-k`, `--api-key` | API key, if the endpoint needs one | - |
+| `MODEL` | `-m`, `--model` | Model name | `qwen3.6-27b-autoround` |
+| `TOOLS` | `--tools` | Comma-separated tools | See [Tools](#tools) |
+| `MAX_TOKENS` | `-max`, `--max-tokens` | Maximum output tokens | Provider default |
+| `TEMPERATURE` | `-t`, `--temperature` | Sampling temperature | Provider default |
+| `MODEL_TIMEOUT_SECONDS` | `--timeout` | Model request timeout | SDK default |
+| `THINKING_ENABLED` | `--thinking true\|false` | Enable and show model reasoning | `true` |
+| `COMPACTION_THRESHOLD` | - | Token threshold for compaction; `0` disables it | See [Context and compaction](#context-and-compaction) |
+| `LOOP_DETECTED_MESSAGE` | - | Message sent after a reasoning loop | `You were caught in a loop, please continue` |
+| `AUTO_UPDATE_ENABLED` | - | Offer to update when a chat starts | `false` |
+| `AUTO_UPDATE_SOURCE` | - | NuGet feed or local package folder for updates | nuget.org |
+
+For environment variables, add the prefix `AGENT_`, as in `AGENT_BASE_URL`.
+
+Other flags:
+
+| Flag | Description |
+|------|-------------|
+| `-p`, `--profile` | Start a chat with a saved profile and make it the active one |
+| `-s`, `--system` | Set the system prompt |
+| `-n`, `--no-stream` | Wait for the complete response instead of streaming it |
+
+## Development
+
+```sh
+dotnet test sif.agent.tests/sif.agent.tests.csproj
+./sif.agent/build.sh install   # build and install your checkout on Linux or macOS
 ```
 
-Supported file layouts:
-
-```text
-.sif/skills/my-skill.md
-.sif/skills/my-skill/SKILL.md
-```
-
-Skill files are plain markdown. Frontmatter such as `name` and `description` is allowed and is passed through to the model as part of the skill content.
-
-## Examples
-
-### Local Model
-
-```bash
-sif config --set BASE_URL=http://100.118.58.55:8020/v1
-sif config --set MODEL=qwen3.6-27b-autoround
-sif config --set TOOLS=bash,read,edit,write,context
-sif
-```
-
-### Ollama
-
-```bash
-sif -u http://localhost:11434/v1 -m llama3.2
-
-export AGENT_BASE_URL=http://localhost:11434/v1
-export AGENT_MODEL=llama3.2
-sif
-```
-
-### LM Studio
-
-```bash
-export AGENT_BASE_URL=http://localhost:1234/v1
-export AGENT_MODEL=local-model
-sif
-```
-
-### LiteLLM Proxy
-
-```bash
-export AGENT_BASE_URL=http://localhost:4000
-export AGENT_API_KEY=your-key
-export AGENT_MODEL=gpt-4o
-sif
-```
-
-### Thinking / Reasoning
-
-```bash
-# Enable thinking display for Qwen3.x via vLLM
-sif --thinking true -u http://100.118.58.55:8020/v1 -m qwen3.6-27b-autoround
-
-# Enable thinking display for OpenAI o-series
-sif --thinking true -m o3-mini
-
-# Store the setting
-sif config --set THINKING_ENABLED=true
-```
-
-For Qwen3.x models, thinking is enabled by default on the server. The `--thinking` flag enables live display of streamed reasoning output when the provider exposes `reasoning` or `reasoning_content` deltas. Use `--no-stream` to request and display the complete reasoning response instead.
+Pushing a tag such as `v1.2.3` runs the tests and publishes the package to nuget.org through GitHub Actions.
 
 ## License
 
