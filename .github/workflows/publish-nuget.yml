@@ -41,7 +41,7 @@ jobs:
         run: dotnet restore sif.agent.tests/sif.agent.tests.csproj /p:Version=${{ steps.version.outputs.version }}
 
       - name: Build
-        run: dotnet build sif.agent.tests/sif.agent.tests.csproj -c Release --no-restore /p:Version=${{ steps.version.outputs.version }}
+        run: dotnet build sif.agent.tests/sif.agent.tests.csproj -c Release --no-restore /p:Version=${{ steps.version.outputs.version }} /p:SifInstallOrigin=nuget
 
       - name: Test
         run: dotnet test sif.agent.tests/sif.agent.tests.csproj -c Release --no-build

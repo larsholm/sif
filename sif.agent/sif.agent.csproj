@@ -55,6 +55,30 @@
     <PackageReference Include="System.Security.Cryptography.ProtectedData" Version="10.0.8" />
   </ItemGroup>
 
+  <!--
+    Install origin, used to offer self-updates from the same place sif came from.
+    CI passes SifInstallOrigin=nuget; install.sh / install.ps1 pass SifInstallOrigin=source
+    with the GitHub repository, ref and commit they built. Developer builds set none.
+  -->
+  <ItemGroup>
+    <AssemblyAttribute Include="System.Reflection.AssemblyMetadataAttribute" Condition="'$(SifInstallOrigin)' != ''">
+      <_Parameter1>SifInstallOrigin</_Parameter1>
+      <_Parameter2>$(SifInstallOrigin)</_Parameter2>
+    </AssemblyAttribute>
+    <AssemblyAttribute Include="System.Reflection.AssemblyMetadataAttribute" Condition="'$(SifSourceRepo)' != ''">
+      <_Parameter1>SifSourceRepo</_Parameter1>
+      <_Parameter2>$(SifSourceRepo)</_Parameter2>
+    </AssemblyAttribute>
+    <AssemblyAttribute Include="System.Reflection.AssemblyMetadataAttribute" Condition="'$(SifSourceRef)' != ''">
+      <_Parameter1>SifSourceRef</_Parameter1>
+      <_Parameter2>$(SifSourceRef)</_Parameter2>
+    </AssemblyAttribute>
+    <AssemblyAttribute Include="System.Reflection.AssemblyMetadataAttribute" Condition="'$(SifSourceCommit)' != ''">
+      <_Parameter1>SifSourceCommit</_Parameter1>
+      <_Parameter2>$(SifSourceCommit)</_Parameter2>
+    </AssemblyAttribute>
+  </ItemGroup>
+
   <ItemGroup>
     <AssemblyAttribute Include="System.Runtime.CompilerServices.InternalsVisibleToAttribute">
       <_Parameter1>sif.agent.tests</_Parameter1>

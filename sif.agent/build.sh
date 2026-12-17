@@ -13,8 +13,15 @@ EXTENSION_ID="sif.sif-vscode"
 EXTENSION_VERSION="0.1.0"
 EXTENSION_INSTALL_DIR="${VSCODE_EXTENSIONS:-$HOME/.vscode/extensions}/${EXTENSION_ID}-${EXTENSION_VERSION}"
 
+# install.sh sets these to record where this build came from (see sif.agent.csproj).
+BUILD_PROPS=()
+[ -n "${SIF_INSTALL_ORIGIN:-}" ] && BUILD_PROPS+=("-p:SifInstallOrigin=${SIF_INSTALL_ORIGIN}")
+[ -n "${SIF_SOURCE_REPO:-}" ] && BUILD_PROPS+=("-p:SifSourceRepo=${SIF_SOURCE_REPO}")
+[ -n "${SIF_SOURCE_REF:-}" ] && BUILD_PROPS+=("-p:SifSourceRef=${SIF_SOURCE_REF}")
+[ -n "${SIF_SOURCE_COMMIT:-}" ] && BUILD_PROPS+=("-p:SifSourceCommit=${SIF_SOURCE_COMMIT}")
+
 echo "Building..."
-dotnet build -c Release
+dotnet build -c Release "${BUILD_PROPS[@]}"
 
 # Clean temp dir
 rm -rf /tmp/sif-pack

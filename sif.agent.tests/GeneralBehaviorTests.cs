@@ -393,6 +393,7 @@ public sealed class GeneralBehaviorTests
         [
             "Tools",
             "ShellAllowedCommands",
+            "UpdateCheckEnabled",
             "AutoUpdateEnabled",
             "AutoUpdateSource",
             "LoopDetectedMessage",
@@ -410,6 +411,7 @@ public sealed class GeneralBehaviorTests
             AgentConfig.CreateDefaultTools(),
             root.GetProperty("Tools").EnumerateArray().Select(item => item.GetString()));
         Assert.Empty(root.GetProperty("ShellAllowedCommands").EnumerateArray());
+        Assert.True(root.GetProperty("UpdateCheckEnabled").GetBoolean());
         Assert.False(root.GetProperty("AutoUpdateEnabled").GetBoolean());
         Assert.Equal(AgentConfig.DefaultLoopDetectedMessage, root.GetProperty("LoopDetectedMessage").GetString());
         Assert.Equal(AgentConfig.DefaultCompactionThreshold, root.GetProperty("CompactionThreshold").GetInt32());

@@ -109,7 +109,7 @@ internal class AgentApp
         AnsiConsole.MarkupLine("  [bold]models[/]  List, add, switch, or remove model profiles");
         AnsiConsole.MarkupLine("  [bold]secure[/]  Manage secure API key storage");
         AnsiConsole.MarkupLine("  [bold]setup[/]  Run the first-launch setup wizard");
-        AnsiConsole.MarkupLine("  [bold]update[/]  Update sif.agent to the latest version");
+        AnsiConsole.MarkupLine("  [bold]update[/]  Update sif from where it was installed (nuget.org or GitHub source); -y skips the prompt");
         AnsiConsole.MarkupLine("  [bold]vscode[/]  Install, remove, or inspect the companion VS Code extension");
         AnsiConsole.MarkupLine("  [bold]uninstall[/]  Remove the global tool and VS Code extension");
         AnsiConsole.WriteLine();
@@ -137,8 +137,9 @@ internal class AgentApp
         AnsiConsole.WriteLine("  AGENT_TEMPERATURE - Sampling temperature");
         AnsiConsole.WriteLine("  AGENT_MODEL_TIMEOUT_SECONDS - Model request network timeout");
         AnsiConsole.WriteLine("  AGENT_COMPACTION_THRESHOLD - Chat-history token threshold for compaction (0 disables)");
-        AnsiConsole.WriteLine("  AGENT_AUTO_UPDATE_ENABLED - Check for updates on startup");
-        AnsiConsole.WriteLine("  AGENT_AUTO_UPDATE_SOURCE - Optional tool source for updates (defaults to nuget.org)");
+        AnsiConsole.WriteLine("  AGENT_UPDATE_CHECK_ENABLED - Check daily for a newer version on chat startup (default true)");
+        AnsiConsole.WriteLine("  AGENT_AUTO_UPDATE_ENABLED - Install updates found on startup without asking");
+        AnsiConsole.WriteLine("  AGENT_AUTO_UPDATE_SOURCE - Optional NuGet feed for updates of a NuGet install (defaults to nuget.org)");
     }
 
     private async Task<int> RunChat(string[] args)
@@ -172,7 +173,8 @@ internal class AgentApp
 
         if (opts.Thinking.HasValue)
             config.ThinkingEnabled = opts.Thinking;
-        await MaybeAutoUpdateAsync(config, interactive: true);
+        if (await MaybeOfferUpdateAsync(config))
+            return 0;
         var modelInfo = await FetchModelInfoAsync(config.BaseUrl, config.ApiKey ?? "", config.Model);
         ApplyCompactionThreshold(config, modelInfo.ContextLength);
 
@@ -2054,6 +2056,7 @@ internal class AgentApp
             ("AGENT_THINKING_ENABLED", "Thinking", config.ThinkingEnabled?.ToString() ?? "default"),
             ("AGENT_LOOP_DETECTED_MESSAGE", "Loop detected message", config.LoopDetectedMessage.EscapeMarkup()),
             ("AGENT_COMPACTION_THRESHOLD", "Compaction threshold", config.CompactionThreshold.ToString()),
+            ("AGENT_UPDATE_CHECK_ENABLED", "Update check", config.UpdateCheckEnabled.ToString()),
             ("AGENT_AUTO_UPDATE_ENABLED", "Auto-update", config.AutoUpdateEnabled.ToString()),
             ("AGENT_AUTO_UPDATE_SOURCE", "Auto-update source", config.AutoUpdateSource ?? DefaultNuGetSource),
             ("AGENT_TOOLS", "Tools", config.Tools is { Length: > 0 } ? string.Join(",", config.Tools) : "default"),
@@ -2075,40 +2078,91 @@ internal class AgentApp
     private static async Task<int> RunUpdate(string[] args)
     {
         var config = AgentConfig.Load();
-        var source = args.FirstOrDefault(a => !a.StartsWith('-')) ?? config.AutoUpdateSource;
-        if (string.IsNullOrWhiteSpace(source))
+        var assumeYes = args.Any(a => a is "-y" or "--yes");
+        var explicitSource = args.FirstOrDefault(a => !a.StartsWith('-'));
+        var install = InstallInfo.FromAssembly();
+        var canPrompt = !Console.IsInputRedirected;
+        bool Approve(string prompt)
         {
-            source = ResolveUpdateSource(config);
+            if (assumeYes)
+                return true;
+            if (canPrompt)
+                return AnsiConsole.Confirm(prompt);
+            AnsiConsole.MarkupLine("[yellow]Not running in a terminal; pass -y to update without confirmation.[/]");
+            return false;
         }
 
-        if (string.IsNullOrWhiteSpace(source))
+        // An explicit feed, or a build that does not know its origin (a developer
+        // build or an older release), updates the NuGet tool as before.
+        if (explicitSource is not null || (!install.IsNuGet && !install.IsSource))
         {
-            AnsiConsole.MarkupLine("[yellow]No update source configured or discoverable.[/]");
-            AnsiConsole.MarkupLine("[dim]Use AGENT_AUTO_UPDATE_SOURCE to point at a NuGet feed URL or local package folder.[/]");
+            var source = explicitSource ?? ResolveUpdateSource(config);
+            var target = install with { Origin = InstallInfo.NuGetOrigin };
+            if (!Approve($"Run dotnet tool update using {(source ?? "the default sources").EscapeMarkup()}?"))
+                return 0;
+            return StartUpdateAndExit(target, source);
+        }
+
+        AnsiConsole.MarkupLine($"[dim]Installed: {install.Describe().EscapeMarkup()} from {DescribeOrigin(install).EscapeMarkup()}[/]");
+        var update = await AnsiConsole.Status().StartAsync("Checking for updates...",
+            _ => UpdateChecker.CheckAsync(install, force: true));
+        if (update is null)
+        {
+            AnsiConsole.MarkupLine("[green]sif is up to date[/] [dim](or the update source could not be reached).[/]");
             return 0;
         }
 
-        return await UpdateToolAsync(source, interactive: true);
+        AnsiConsole.MarkupLine($"[yellow]sif {update.LatestDisplay.EscapeMarkup()} is available.[/]");
+        if (!Approve("Update now?"))
+            return 0;
+        return StartUpdateAndExit(install, ResolveUpdateSource(config));
     }
 
-    private static async Task<int> MaybeAutoUpdateAsync(AgentConfig config, bool interactive)
+    /// <summary>
+    /// Offers an update found at the install origin when chat starts. Returns
+    /// true when an update was started and sif must exit so its files can be replaced.
+    /// </summary>
+    private static async Task<bool> MaybeOfferUpdateAsync(AgentConfig config)
     {
-        if (!config.AutoUpdateEnabled)
-            return 0;
+        if (!config.UpdateCheckEnabled || Console.IsInputRedirected || Console.IsOutputRedirected)
+            return false;
 
-        var source = ResolveUpdateSource(config);
-        if (string.IsNullOrWhiteSpace(source))
+        var install = InstallInfo.FromAssembly();
+        if (!install.IsNuGet && !install.IsSource)
+            return false;
+
+        var update = await UpdateChecker.CheckAsync(install, force: false);
+        if (update is null)
+            return false;
+
+        AnsiConsole.MarkupLine(
+            $"[yellow]A newer sif is available from {DescribeOrigin(install).EscapeMarkup()}:[/] " +
+            $"{update.LatestDisplay.EscapeMarkup()} [dim](installed {install.Describe().EscapeMarkup()})[/]");
+
+        if (!config.AutoUpdateEnabled &&
+            !AnsiConsole.Prompt(new ConfirmationPrompt("Update now? sif will exit and reinstall") { DefaultValue = false }))
         {
-            AnsiConsole.MarkupLine("[yellow]Auto-update is enabled, but no package source was found.[/]");
-            AnsiConsole.MarkupLine("[dim]Set AGENT_AUTO_UPDATE_SOURCE to a NuGet feed URL or local package folder.[/]");
-            return 0;
+            AnsiConsole.MarkupLine("[dim]Run 'sif update' any time. Set AGENT_UPDATE_CHECK_ENABLED=false to stop these checks.[/]\n");
+            return false;
         }
 
-        if (interactive)
-            AnsiConsole.MarkupLine($"[dim]Auto-update is enabled. Checking updates from {source.EscapeMarkup()}...[/]");
-
-        return await UpdateToolAsync(source, interactive: interactive);
+        return StartUpdateAndExit(install, ResolveUpdateSource(config)) == 0;
     }
+
+    private static int StartUpdateAndExit(InstallInfo install, string? nugetSource)
+    {
+        if (!UpdateChecker.StartUpdateAfterExit(install, nugetSource))
+        {
+            AnsiConsole.MarkupLine("[red]Could not start the updater.[/]");
+            return 1;
+        }
+
+        AnsiConsole.MarkupLine("[dim]sif is exiting so it can be updated. The updater prints its progress below.[/]");
+        return 0;
+    }
+
+    private static string DescribeOrigin(InstallInfo install)
+        => install.IsSource ? $"{install.Repo} ({install.Ref})" : "nuget.org";
 
     private static string? ResolveUpdateSource(AgentConfig config)
     {
@@ -2117,13 +2171,10 @@ internal class AgentApp
 
         var repoRoot = FindRepositoryRoot();
         if (repoRoot is null)
-            return DefaultNuGetSource;
+            return null;
 
         var localFeed = Path.Combine(repoRoot, "nupkg");
-        if (Directory.Exists(localFeed))
-            return localFeed;
-
-        return DefaultNuGetSource;
+        return Directory.Exists(localFeed) ? localFeed : null;
     }
 
     private static string? FindRepositoryRoot()
@@ -2138,53 +2189,6 @@ internal class AgentApp
             dir = dir.Parent;
         }
         return null;
-    }
-
-    private static async Task<int> UpdateToolAsync(string source, bool interactive)
-    {
-        if (interactive && !AnsiConsole.Confirm($"Run dotnet tool update using {source}?"))
-            return 0;
-
-        var psi = new ProcessStartInfo
-        {
-            FileName = "dotnet",
-            RedirectStandardOutput = true,
-            RedirectStandardError = true,
-            UseShellExecute = false
-        };
-
-        psi.ArgumentList.Add("tool");
-        psi.ArgumentList.Add("update");
-        psi.ArgumentList.Add("sif.agent");
-        psi.ArgumentList.Add("--global");
-        psi.ArgumentList.Add("--add-source");
-        psi.ArgumentList.Add(source);
-
-        AnsiConsole.MarkupLine($"[dim]Using update source: {source.EscapeMarkup()}[/]");
-
-        var process = Process.Start(psi);
-        if (process is null)
-        {
-            AnsiConsole.MarkupLine("[red]Failed to start dotnet tool update.[/]");
-            return 1;
-        }
-
-        var stdout = await process.StandardOutput.ReadToEndAsync();
-        var stderr = await process.StandardError.ReadToEndAsync();
-        await process.WaitForExitAsync();
-
-        if (!string.IsNullOrWhiteSpace(stdout))
-            AnsiConsole.WriteLine(stdout);
-        if (!string.IsNullOrWhiteSpace(stderr))
-            AnsiConsole.WriteLine(stderr);
-
-        if (process.ExitCode != 0 && stderr.Contains("not found in NuGet feeds", StringComparison.OrdinalIgnoreCase))
-        {
-            AnsiConsole.MarkupLine("[yellow]No package was found in the configured source.[/]");
-            AnsiConsole.MarkupLine("[dim]Set AGENT_AUTO_UPDATE_SOURCE to a feed URL/path that contains sif.agent.[/]");
-        }
-
-        return process.ExitCode;
     }
 
     private static async Task<int> RunSecure(string[] args)

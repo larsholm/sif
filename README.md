@@ -33,6 +33,8 @@ sif vscode install                       # add the VS Code extension (optional)
 sif uninstall                            # remove sif and the extension
 ```
 
+Once a day, `sif` checks where it was installed from for a newer version: nuget.org, or the GitHub branch for a source install. If it finds one, it offers to update and restart. `sif update` checks right away. Set `AGENT_UPDATE_CHECK_ENABLED=false` to turn the check off, or `AGENT_AUTO_UPDATE_ENABLED=true` to update without asking.
+
 The first time you run `sif`, a setup wizard asks for your endpoint, model, and tools. Run `sif setup` to change them later.
 
 <details>
