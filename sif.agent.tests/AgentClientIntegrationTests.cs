@@ -251,6 +251,77 @@ public sealed class AgentClientIntegrationTests
         Assert.DoesNotContain(history, message => message.Role == "assistant");
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ChatWithToolsSurfacesPlainJsonErrorReturnedWithHttp200(bool streaming)
+    {
+        // LM Studio answers an unknown path (e.g. a base URL missing /v1) with
+        // HTTP 200, application/json and a string-valued "error" field.
+        await using var server = new ChatCompletionStub();
+        server.Enqueue(200, """{"error":"Unexpected endpoint or method. (POST /chat/completions)"}""");
+
+        var client = new AgentClient(TestConfig(server.BaseUrl, ConfiguredDefaultModel()));
+        var history = new List<ChatMessage> { new("user", "hello") };
+
+        var exception = await Assert.ThrowsAnyAsync<Exception>(
+            () => WithTimeout(client.ChatWithToolsAsync(history, streaming: streaming)));
+
+        var message = AgentErrorFormatter.ToUserMessage(exception);
+        Assert.Contains("Unexpected endpoint or method", message);
+        Assert.Contains("/v1", message);
+        Assert.DoesNotContain(history, m => m.Role == "assistant");
+    }
+
+    [Theory]
+    [InlineData("http://100.106.86.87:1234", "http://100.106.86.87:1234/v1")]
+    [InlineData("http://100.106.86.87:1234/", "http://100.106.86.87:1234/v1")]
+    [InlineData("http://localhost:1234/v1", "http://localhost:1234/v1")]
+    [InlineData("http://localhost:1234/v1/", "http://localhost:1234/v1")]
+    [InlineData("https://openrouter.ai/api/v1", "https://openrouter.ai/api/v1")]
+    [InlineData("https://proxy.example/llm", "https://proxy.example/llm")]
+    [InlineData("not a url", "not a url")]
+    public void NormalizeChatEndpointAddsV1OnlyWhenUrlHasNoPath(string baseUrl, string expected)
+    {
+        Assert.Equal(expected, AgentClient.NormalizeChatEndpoint(baseUrl));
+    }
+
+    [Fact]
+    public async Task ChatWithToolsPostsToV1WhenBaseUrlHasNoPath()
+    {
+        await using var server = new ChatCompletionStub();
+        server.EnqueueStream(
+            ChatStreamChunk("{\"role\":\"assistant\",\"content\":\"hi\"}"),
+            ChatStreamChunk("{}", "stop"));
+
+        var rootUrl = server.BaseUrl[..^"/v1".Length];
+        var client = new AgentClient(TestConfig(rootUrl, ConfiguredDefaultModel()));
+        var history = new List<ChatMessage> { new("user", "hello") };
+
+        var (response, _) = await WithTimeout(client.ChatWithToolsAsync(history, streaming: true));
+
+        Assert.Equal("hi", response);
+        Assert.Equal("/v1/chat/completions", Assert.Single(server.Requests).Path);
+    }
+
+    [Fact]
+    public async Task ChatWithToolsRejectsStreamWithoutEvents()
+    {
+        await using var server = new ChatCompletionStub();
+        // An empty stream is retried as a transient failure; every attempt is empty.
+        for (var attempt = 0; attempt < 3; attempt++)
+            server.EnqueueEventStream("");
+
+        var client = new AgentClient(TestConfig(server.BaseUrl, ConfiguredDefaultModel()));
+        var history = new List<ChatMessage> { new("user", "hello") };
+
+        var exception = await Assert.ThrowsAnyAsync<Exception>(
+            () => WithTimeout(client.ChatWithToolsAsync(history, streaming: true)));
+
+        Assert.Contains("without sending any data", AgentErrorFormatter.ToUserMessage(exception));
+        Assert.DoesNotContain(history, m => m.Role == "assistant");
+    }
+
     [Fact]
     public async Task ChatAsyncReportsLengthFinishReasonAndConfiguredOutputLimit()
     {

@@ -66,6 +66,10 @@ internal static class AgentErrorFormatter
     private static string FormatEmbeddedProviderError(ProviderCompletionError error)
     {
         var detail = Detail(error.Message);
+        if (LooksLikeWrongEndpoint(error.Message))
+            return "The model server does not recognize the request path. Check the provider's base URL;" +
+                   " OpenAI-compatible servers (LM Studio, llama.cpp, vLLM, Ollama) usually expect it to end in /v1." + detail;
+
         return error.Code switch
         {
             401 => "Authentication failed (provider error 401). Check the API key for the active model profile." + detail,
@@ -78,6 +82,9 @@ internal static class AgentErrorFormatter
             _ => "The model provider stopped generation with an unspecified error." + detail
         };
     }
+
+    private static bool LooksLikeWrongEndpoint(string text) =>
+        text.Contains("Unexpected endpoint", StringComparison.OrdinalIgnoreCase);
 
     private static bool LooksLikeToolParseFailure(string text)
     {

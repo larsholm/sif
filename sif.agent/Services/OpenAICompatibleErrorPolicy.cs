@@ -61,6 +61,17 @@ internal sealed record ProviderCompletionError(int? Code, string Type, string Me
             return false;
 
         var hasErrorFinishReason = HasErrorFinishReason(root, out var choiceError);
+
+        // LM Studio (and some proxies) report request errors as a bare string,
+        // e.g. {"error":"Unexpected endpoint or method. (POST /chat/completions)"}.
+        if (!hasErrorFinishReason &&
+            root.TryGetProperty("error", out var stringError) &&
+            stringError.ValueKind == JsonValueKind.String)
+        {
+            providerError = new ProviderCompletionError(null, "", stringError.GetString() ?? "");
+            return true;
+        }
+
         var hasTopLevelError = root.TryGetProperty("error", out var topLevelError) &&
                               topLevelError.ValueKind == JsonValueKind.Object;
         if (!hasErrorFinishReason && !hasTopLevelError)

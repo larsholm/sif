@@ -75,7 +75,7 @@ internal class AgentClient
 
     public AgentClient(AgentConfig config, string[]? enabledTools = null, McpService? mcpService = null)
     {
-        var endpoint = config.BaseUrl.TrimEnd('/');
+        var endpoint = NormalizeChatEndpoint(config.BaseUrl);
         var apiKey = string.IsNullOrEmpty(config.ApiKey) ? "" : config.ApiKey;
 
         OpenAIClient openAIClient;
@@ -119,6 +119,26 @@ internal class AgentClient
         
         if (_mcpService != null)
             _mcpTools.AddRange(_mcpService.GetTools());
+    }
+
+    /// <summary>
+    /// OpenAI-compatible servers (LM Studio, llama.cpp, vLLM, Ollama) serve chat
+    /// completions under /v1. A base URL given as a bare host:port would post to
+    /// /chat/completions, which LM Studio answers with HTTP 200 and an error body,
+    /// so add /v1 when the URL has no path. Any explicit path is left as is.
+    /// </summary>
+    internal static string NormalizeChatEndpoint(string baseUrl)
+    {
+        var trimmed = baseUrl.Trim().TrimEnd('/');
+        if (!Uri.TryCreate(trimmed, UriKind.Absolute, out var uri) ||
+            (uri.Scheme != Uri.UriSchemeHttp && uri.Scheme != Uri.UriSchemeHttps) ||
+            uri.AbsolutePath is not ("" or "/") ||
+            !string.IsNullOrEmpty(uri.Query))
+        {
+            return trimmed;
+        }
+
+        return trimmed + "/v1";
     }
 
     private void ApplyThinkingOptions(OpenAI.Chat.ChatCompletionOptions opts)
