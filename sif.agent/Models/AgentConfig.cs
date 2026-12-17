@@ -706,7 +706,9 @@ internal class AgentConfig
         foreach (var provider in Providers.Values.Where(p => p.UseSecureApiKeyStorage && !string.IsNullOrEmpty(p.ApiKey)))
         {
             var credentialStore = SecureCredentialStoreFactory.Create();
-            var success = credentialStore.StoreAsync($"api-key-{provider.Name}", provider.ApiKey!).GetAwaiter().GetResult();
+            var credentialName = $"api-key-{provider.Name}";
+            var success = credentialStore.StoreAsync(credentialName, provider.ApiKey!).GetAwaiter().GetResult()
+                && credentialStore.RetrieveAsync(credentialName).GetAwaiter().GetResult() == provider.ApiKey;
             if (success)
             {
                 providerKeyBackups[provider.Name] = provider.ApiKey!;

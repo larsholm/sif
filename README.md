@@ -184,17 +184,14 @@ sif models remove ollama
 
 ### API keys
 
-API keys are stored as plain text in `~/.sif/sif-agent.json` by default. On macOS and Linux, you can move them to secure storage:
+API keys are stored as plain text in `~/.sif/sif-agent.json` by default. You can move them to secure storage:
 
 ```sh
 sif secure migrate
 sif secure status
 ```
 
-macOS uses Keychain. Linux uses libsecret through `secret-tool`, or an AES-encrypted file if that is not available.
-
-> [!WARNING]
-> Do not run `sif secure migrate` on Windows yet. It removes the key from the config file, but `sif` cannot read it back from Credential Manager. Use the config file or `AGENT_API_KEY` instead.
+Windows uses Credential Manager (entries named `sif-agent:api-key-<provider>`). macOS uses Keychain. Linux uses libsecret through `secret-tool`, or an AES-encrypted file if that is not available. A key is only removed from the config file after it has been read back from secure storage.
 
 ## VS Code
 

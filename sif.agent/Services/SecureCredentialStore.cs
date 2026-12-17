@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
 using System.Security.Cryptography;
 using System.Text;
@@ -124,53 +125,137 @@ internal static class CredentialProcess
 
 /// <summary>
 /// Windows Credential Manager store.
-/// Uses cmdkey.exe for basic support (no additional dependencies).
+/// Calls the Win32 Credential Management API (advapi32) directly, so secrets never
+/// appear on a command line and can be read back.
 /// </summary>
 [SupportedOSPlatform("windows")]
 internal class WindowsCredentialStore : ISecureCredentialStore
 {
     private const string TargetPrefix = "sif-agent:";
+    private const string UserName = "sif-agent";
+
+    private const uint CRED_TYPE_GENERIC = 1;
+    private const uint CRED_PERSIST_LOCAL_MACHINE = 2;
+    private const int ERROR_NOT_FOUND = 1168;
 
     public string StorageType => "Windows Credential Manager";
 
+    [StructLayout(LayoutKind.Sequential)]
+    private struct NativeCredential
+    {
+        public uint Flags;
+        public uint Type;
+        public IntPtr TargetName;
+        public IntPtr Comment;
+        public long LastWritten;
+        public uint CredentialBlobSize;
+        public IntPtr CredentialBlob;
+        public uint Persist;
+        public uint AttributeCount;
+        public IntPtr Attributes;
+        public IntPtr TargetAlias;
+        public IntPtr UserName;
+    }
+
+#pragma warning disable SYSLIB1054 // LibraryImport would require AllowUnsafeBlocks
+    [DllImport("advapi32.dll", EntryPoint = "CredWriteW", SetLastError = true)]
+    private static extern bool CredWrite(ref NativeCredential credential, uint flags);
+
+    [DllImport("advapi32.dll", EntryPoint = "CredReadW", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern bool CredRead(string target, uint type, uint reservedFlag, out IntPtr credential);
+
+    [DllImport("advapi32.dll", EntryPoint = "CredDeleteW", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern bool CredDelete(string target, uint type, uint flags);
+
+    [DllImport("advapi32.dll", EntryPoint = "CredFree")]
+    private static extern void CredFree(IntPtr buffer);
+#pragma warning restore SYSLIB1054
+
     public Task<bool> StoreAsync(string key, string secret)
     {
-        var target = TargetPrefix + key;
-        // Use cmdkey to add generic credential
-        return Task.FromResult(CredentialProcess.TryRunForExit(
-            "cmdkey.exe",
-            $"/add:{target} /generic /user:sif-agent /pass:{secret}",
-            redirectStdout: true,
-            redirectStderr: true));
+        var blob = Encoding.Unicode.GetBytes(secret);
+        var targetPtr = IntPtr.Zero;
+        var userPtr = IntPtr.Zero;
+        var blobPtr = IntPtr.Zero;
+        try
+        {
+            targetPtr = Marshal.StringToCoTaskMemUni(TargetPrefix + key);
+            userPtr = Marshal.StringToCoTaskMemUni(UserName);
+            blobPtr = Marshal.AllocCoTaskMem(Math.Max(blob.Length, 1));
+            Marshal.Copy(blob, 0, blobPtr, blob.Length);
+
+            var credential = new NativeCredential
+            {
+                Type = CRED_TYPE_GENERIC,
+                TargetName = targetPtr,
+                UserName = userPtr,
+                CredentialBlob = blobPtr,
+                CredentialBlobSize = (uint)blob.Length,
+                Persist = CRED_PERSIST_LOCAL_MACHINE
+            };
+            return Task.FromResult(CredWrite(ref credential, 0));
+        }
+        catch
+        {
+            return Task.FromResult(false);
+        }
+        finally
+        {
+            if (blobPtr != IntPtr.Zero)
+            {
+                // Wipe the unmanaged copy of the secret before releasing it.
+                Marshal.Copy(new byte[blob.Length], 0, blobPtr, blob.Length);
+                Marshal.FreeCoTaskMem(blobPtr);
+            }
+            Array.Clear(blob);
+            if (targetPtr != IntPtr.Zero) Marshal.FreeCoTaskMem(targetPtr);
+            if (userPtr != IntPtr.Zero) Marshal.FreeCoTaskMem(userPtr);
+        }
     }
 
     public Task<string?> RetrieveAsync(string key)
     {
+        var credPtr = IntPtr.Zero;
         try
         {
-            var target = TargetPrefix + key;
-            // cmdkey doesn't have a way to retrieve passwords via command line for security reasons
-            // We'll need to use the Credential Management API via P/Invoke or a library
-            // For now, fall back to encrypted file storage on Windows too
-            return Task.FromResult<string?>(null);
+            if (!CredRead(TargetPrefix + key, CRED_TYPE_GENERIC, 0, out credPtr))
+                return Task.FromResult<string?>(null);
+
+            var credential = Marshal.PtrToStructure<NativeCredential>(credPtr);
+            if (credential.CredentialBlob == IntPtr.Zero || credential.CredentialBlobSize == 0)
+                return Task.FromResult<string?>(null);
+
+            var secret = Marshal.PtrToStringUni(credential.CredentialBlob, (int)credential.CredentialBlobSize / 2);
+            return Task.FromResult<string?>(string.IsNullOrEmpty(secret) ? null : secret);
         }
         catch
         {
             return Task.FromResult<string?>(null);
         }
+        finally
+        {
+            if (credPtr != IntPtr.Zero) CredFree(credPtr);
+        }
     }
 
     public Task<bool> DeleteAsync(string key)
     {
-        var target = TargetPrefix + key;
-        return Task.FromResult(CredentialProcess.TryRunForExit("cmdkey.exe", $"/delete:{target}"));
+        try
+        {
+            // Treat "already gone" as success.
+            var deleted = CredDelete(TargetPrefix + key, CRED_TYPE_GENERIC, 0)
+                || Marshal.GetLastWin32Error() == ERROR_NOT_FOUND;
+            return Task.FromResult(deleted);
+        }
+        catch
+        {
+            return Task.FromResult(false);
+        }
     }
 
-    public Task<bool> ExistsAsync(string key)
+    public async Task<bool> ExistsAsync(string key)
     {
-        var target = TargetPrefix + key;
-        var (started, output) = CredentialProcess.TryRunForOutput("cmdkey.exe", $"/list:{target}");
-        return Task.FromResult(started && output.Contains(target));
+        return !string.IsNullOrEmpty(await RetrieveAsync(key));
     }
 }
 
@@ -516,7 +601,8 @@ internal static class SecureApiKeyExtensions
             return false;
 
         store ??= SecureCredentialStoreFactory.Create();
-        var success = await store.StoreAsync(ApiKeyCredentialName, config.ApiKey);
+        var success = await store.StoreAsync(ApiKeyCredentialName, config.ApiKey)
+            && await store.RetrieveAsync(ApiKeyCredentialName) == config.ApiKey;
 
         if (success)
         {

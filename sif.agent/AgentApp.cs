@@ -2215,7 +2215,10 @@ internal class AgentApp
                 {
                     if (!string.IsNullOrEmpty(provider.ApiKey))
                     {
-                        var success = await credentialStore.StoreAsync($"api-key-{provider.Name}", provider.ApiKey);
+                        var credentialName = $"api-key-{provider.Name}";
+                        // Only drop the plain-text key once it can be read back unchanged.
+                        var success = await credentialStore.StoreAsync(credentialName, provider.ApiKey)
+                            && await credentialStore.RetrieveAsync(credentialName) == provider.ApiKey;
                         if (success)
                         {
                             provider.ApiKey = null;
