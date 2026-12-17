@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Globalization;
 using System.Text.Json;
 using sif.agent;
 using sif.agent.Services;
@@ -524,6 +525,28 @@ public sealed class GeneralBehaviorTests
 
         Assert.Equal(240, opts.ModelTimeoutSeconds);
         Assert.Equal(300, aliasOpts.ModelTimeoutSeconds);
+    }
+
+    [Fact]
+    public void CliParserReadsTemperatureIndependentOfCulture()
+    {
+        var original = CultureInfo.CurrentCulture;
+        try
+        {
+            // da-DK uses ',' as decimal and '.' as group separator, so "0.7" would parse as 7.
+            CultureInfo.CurrentCulture = new CultureInfo("da-DK");
+
+            Assert.Equal(0.7f, CliParser.ParseArgs(["-t", "0.7"]).Temperature);
+            Assert.Equal(0.7f, CliParser.ParseArgs(["--temperature", "0.7"]).Temperature);
+            Assert.Equal(1.5f, CliParser.ParseArgs(["-t=1.5"]).Temperature);
+            Assert.Equal(0.25f, CliParser.ParseArgs(["--temperature=0.25"]).Temperature);
+            Assert.Equal(1f, CliParser.ParseArgs(["-t", "1"]).Temperature);
+            Assert.Null(CliParser.ParseArgs(["-t", "warm"]).Temperature);
+        }
+        finally
+        {
+            CultureInfo.CurrentCulture = original;
+        }
     }
 
     [Fact]

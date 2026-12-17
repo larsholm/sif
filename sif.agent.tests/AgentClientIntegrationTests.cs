@@ -295,7 +295,7 @@ public sealed class AgentClientIntegrationTests
                 }
               ]
             }
-            """.Replace("__ARGS__", JsonEncodedText.Encode($$"""{"path":"{{file}}"}""").ToString()), finishReason: "tool_calls"));
+            """.Replace("__ARGS__", JsonEncodedText.Encode($$"""{"path":"{{JsonString(file)}}"}""").ToString()), finishReason: "tool_calls"));
         server.Enqueue(ChatResponse("""{"role":"assistant","content":"done"}"""));
 
         var client = new AgentClient(TestConfig(server.BaseUrl, ConfiguredDefaultModel()), ["read"]);
@@ -421,7 +421,7 @@ public sealed class AgentClientIntegrationTests
                 }
               ]
             }
-            """.Replace("__ARGS__", JsonEncodedText.Encode($$"""{"path":"{{file}}"}""").ToString()), finishReason: "tool_calls"));
+            """.Replace("__ARGS__", JsonEncodedText.Encode($$"""{"path":"{{JsonString(file)}}"}""").ToString()), finishReason: "tool_calls"));
         server.Enqueue(ChatResponse("""{"role":"assistant","content":"done"}"""));
 
         var client = new AgentClient(TestConfig(server.BaseUrl, ConfiguredDefaultModel()), ["read"]);
@@ -591,7 +591,7 @@ public sealed class AgentClientIntegrationTests
                 }
               ]
             }
-            """.Replace("__ARGS__", JsonEncodedText.Encode($$"""{"path":"{{file}}"}""").ToString()), finishReason: "tool_calls"));
+            """.Replace("__ARGS__", JsonEncodedText.Encode($$"""{"path":"{{JsonString(file)}}"}""").ToString()), finishReason: "tool_calls"));
         server.Enqueue(ChatResponse(
             """{"role":"assistant","content":"partial"}""",
             finishReason: "length",
@@ -984,7 +984,7 @@ public sealed class AgentClientIntegrationTests
                 }
               ]
             }
-            """.Replace("__ARGS__", JsonEncodedText.Encode($$"""{"path":"{{file}}"}""").ToString()), finishReason: "tool_calls"));
+            """.Replace("__ARGS__", JsonEncodedText.Encode($$"""{"path":"{{JsonString(file)}}"}""").ToString()), finishReason: "tool_calls"));
 
         var badGateway = """{"error":{"message":"temporary upstream failure","code":502}}""";
         // The OpenAI SDK makes four attempts before surfacing a 502 to Sif.
@@ -1296,6 +1296,8 @@ public sealed class AgentClientIntegrationTests
             """;
     }
 
+    private static string JsonString(string value) => JsonEncodedText.Encode(value).ToString();
+
     private static string ChatStreamChunk(string deltaJson, string? finishReason = null)
     {
         var serializedFinishReason = finishReason is null ? "null" : JsonSerializer.Serialize(finishReason);
@@ -1313,7 +1315,7 @@ public sealed class AgentClientIntegrationTests
                 }
               ]
             }
-            """;
+            """.ReplaceLineEndings("\n"); // SSE treats a bare '\r' as a line break; keep events stable on CRLF checkouts.
     }
 
     private static string OpenRouterErrorResponse(int code, string message, string errorType)

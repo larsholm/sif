@@ -27,7 +27,7 @@ public sealed class ToolRegistryArgumentTests
 
         var result = await ToolRegistry.ExecuteAsync(
             "read",
-            $$"""{"filePath":"{{file}}","skip":1,"maxLines":"1"}""");
+            $$"""{"filePath":"{{JsonString(file)}}","skip":1,"maxLines":"1"}""");
 
         Assert.StartsWith("second", result);
     }
@@ -40,7 +40,7 @@ public sealed class ToolRegistryArgumentTests
 
         var result = await ToolRegistry.ExecuteAsync(
             "write",
-            $$"""{"file":"{{file}}","text":"hello from alias"}""");
+            $$"""{"file":"{{JsonString(file)}}","text":"hello from alias"}""");
 
         Assert.Contains("Wrote", result);
         Assert.Equal("hello from alias", await File.ReadAllTextAsync(file));
@@ -55,7 +55,7 @@ public sealed class ToolRegistryArgumentTests
 
         var result = await ToolRegistry.ExecuteAsync(
             "edit",
-            $$"""{"filePath":"{{file}}","search":"middle","replacement":"changed"}""");
+            $$"""{"filePath":"{{JsonString(file)}}","search":"middle","replacement":"changed"}""");
 
         Assert.Contains("Edited", result);
         Assert.Equal("before changed after", await File.ReadAllTextAsync(file));
@@ -165,7 +165,7 @@ public sealed class ToolRegistryArgumentTests
         var project = Path.Combine(RepositoryRoot(), "sif.agent", "sif.agent.csproj");
         var result = await ToolRegistry.ExecuteAsync(
             "roslyn_find_symbols",
-            $$"""{"path":"{{project}}","query":"ToolRegistry"}""");
+            $$"""{"path":"{{JsonString(project)}}","query":"ToolRegistry"}""");
 
         Assert.Contains("ToolRegistry", result);
     }
@@ -176,7 +176,7 @@ public sealed class ToolRegistryArgumentTests
         var projectDirectory = Path.Combine(RepositoryRoot(), "sif.agent");
         var result = await ToolRegistry.ExecuteAsync(
             "roslyn_find_symbols",
-            $$"""{"path":"{{projectDirectory}}","query":"ToolRegistry"}""");
+            $$"""{"path":"{{JsonString(projectDirectory)}}","query":"ToolRegistry"}""");
 
         Assert.Contains("ToolRegistry", result);
     }
@@ -234,7 +234,7 @@ public sealed class ToolRegistryArgumentTests
 
         var result = await ToolRegistry.ExecuteAsync(
             "roslyn_get_diagnostics",
-            $$"""{"path":"{{dir}}"}""");
+            $$"""{"path":"{{JsonString(dir)}}"}""");
 
         Assert.Contains("CS0029", result);
         Assert.Contains("LoadFailures", result);
@@ -243,6 +243,8 @@ public sealed class ToolRegistryArgumentTests
         Assert.DoesNotContain("Hidden", result);
         Assert.DoesNotContain("CS8019", result);
     }
+
+    private static string JsonString(string value) => JsonEncodedText.Encode(value).ToString();
 
     private static string CreateTempDirectory()
     {

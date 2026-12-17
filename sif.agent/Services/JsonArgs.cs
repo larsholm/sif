@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text.Json;
 
 namespace sif.agent;
@@ -72,7 +73,8 @@ internal static class JsonArgs
             if (element.ValueKind == JsonValueKind.Number && element.TryGetInt32(out var number))
                 return number;
 
-            if (element.ValueKind == JsonValueKind.String && int.TryParse(element.GetString(), out var parsed))
+            if (element.ValueKind == JsonValueKind.String &&
+                int.TryParse(element.GetString(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var parsed))
                 return parsed;
         }
 
@@ -89,7 +91,8 @@ internal static class JsonArgs
             if (element.ValueKind == JsonValueKind.Number && element.TryGetDouble(out var number))
                 return number;
 
-            if (element.ValueKind == JsonValueKind.String && double.TryParse(element.GetString(), out var parsed))
+            if (element.ValueKind == JsonValueKind.String &&
+                double.TryParse(element.GetString(), NumberStyles.Float, CultureInfo.InvariantCulture, out var parsed))
                 return parsed;
         }
 

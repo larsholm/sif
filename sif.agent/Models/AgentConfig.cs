@@ -181,7 +181,7 @@ internal class AgentConfig
             config.Model = envModel;
         if (int.TryParse(Environment.GetEnvironmentVariable("AGENT_MAX_TOKENS"), out var envMax))
             config.MaxTokens = envMax;
-        if (float.TryParse(Environment.GetEnvironmentVariable("AGENT_TEMPERATURE"), out var envTemp))
+        if (CliParser.ParseTemperature(Environment.GetEnvironmentVariable("AGENT_TEMPERATURE")) is { } envTemp)
             config.Temperature = envTemp;
         if (int.TryParse(Environment.GetEnvironmentVariable("AGENT_MODEL_TIMEOUT_SECONDS"), out var envModelTimeout))
             config.ModelTimeoutSeconds = envModelTimeout;
@@ -574,7 +574,7 @@ internal class AgentConfig
                 break;
             case "TEMPERATURE":
             case "AGENT_TEMPERATURE":
-                if (float.TryParse(value, out var temperature))
+                if (CliParser.ParseTemperature(value) is { } temperature)
                     config.Temperature = temperature;
                 break;
             case "MODEL_TIMEOUT_SECONDS":
