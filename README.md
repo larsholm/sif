@@ -24,7 +24,7 @@ sif
 
 ## Install
 
-You need the [.NET 10 SDK](https://dotnet.microsoft.com/download) and an OpenAI-compatible endpoint.
+You need the [.NET 10 or .NET 11 SDK](https://dotnet.microsoft.com/download) and an OpenAI-compatible endpoint. `sif` targets .NET 10 and runs on .NET 11 when .NET 10 is not installed.
 
 ```sh
 dotnet tool install --global sif.agent   # install
