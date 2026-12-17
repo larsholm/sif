@@ -162,6 +162,8 @@ public sealed class ToolRegistryArgumentTests
     [Fact]
     public async Task RoslynFindSymbolsAcceptsQueryAlias()
     {
+        // Tests run from bin/, so the repository is outside the working directory.
+        FileAccessPolicy.GrantForSession(RepositoryRoot(), FileAccessKind.Read);
         var project = Path.Combine(RepositoryRoot(), "sif.agent", "sif.agent.csproj");
         var result = await ToolRegistry.ExecuteAsync(
             "roslyn_find_symbols",
@@ -173,6 +175,8 @@ public sealed class ToolRegistryArgumentTests
     [Fact]
     public async Task RoslynFindSymbolsAcceptsProjectDirectory()
     {
+        // Tests run from bin/, so the repository is outside the working directory.
+        FileAccessPolicy.GrantForSession(RepositoryRoot(), FileAccessKind.Read);
         var projectDirectory = Path.Combine(RepositoryRoot(), "sif.agent");
         var result = await ToolRegistry.ExecuteAsync(
             "roslyn_find_symbols",

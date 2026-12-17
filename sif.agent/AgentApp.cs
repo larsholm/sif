@@ -83,9 +83,9 @@ internal class AgentApp
             case "uninstall":
                 return await RunUninstall(rest);
             case "models":
-                return await RunModels(rest);
+                return await ModelsCommand.RunAsync(rest);
             case "secure":
-                return await RunSecure(rest);
+                return await SecureCommand.RunAsync(rest);
             case "update":
                 return await RunUpdate(rest);
             case "vscode":
@@ -204,7 +204,7 @@ internal class AgentApp
         ConversationStore conversation;
         var interruptedConversation = ConversationStore.FindMostRecentActive();
         if (interruptedConversation != null && AnsiConsole.Confirm(
-                FormatResumeConfirmation(interruptedConversation), false))
+                ResumePicker.FormatConfirmation(interruptedConversation), false))
         {
             if (ConversationStore.TryOpen(interruptedConversation.Id, out var resumedConversation, out var resumedHistory, out var resumeError))
             {
@@ -240,7 +240,7 @@ internal class AgentApp
             AnsiConsole.MarkupLine($"[dim]Restored active goal: {goal.Condition.EscapeMarkup()}[/]\n");
 
         bool running = true;
-        var files = new Lazy<List<string>>(GetFiles);
+        var files = new Lazy<List<string>>(ChatInputReader.ListWorkspaceFiles);
         var inputHistory = new List<string>();
         string? pendingInput = null;
         bool pendingInputIsAutomatic = false;
@@ -248,7 +248,7 @@ internal class AgentApp
         while (running)
         {
             var isAutomaticInput = pendingInputIsAutomatic;
-            string? input = pendingInput ?? await ReadChatInputAsync(files, inputHistory);
+            string? input = pendingInput ?? await ChatInputReader.ReadAsync(files, inputHistory);
             pendingInput = null;
             pendingInputIsAutomatic = false;
 
@@ -343,7 +343,7 @@ internal class AgentApp
                 {
                     var id = trimmed.Length == "/resume".Length ? "" : trimmed["/resume".Length..].Trim();
                     if (string.IsNullOrWhiteSpace(id))
-                        id = SelectResumeConversation() ?? "";
+                        id = ResumePicker.Select() ?? "";
 
                     var resumeError = "";
                     if (!string.IsNullOrWhiteSpace(id) && ConversationStore.TryOpen(id, out var resumedConversation, out var resumedHistory, out resumeError))
@@ -418,7 +418,7 @@ internal class AgentApp
                 if (tools?.Length > 0)
                 {
                     AnsiConsole.Write(new Markup("[green]agent>[/] "));
-                    var turn = await RunWithChatControls((ct, mailbox) => client.ChatWithToolsAsync(
+                    var turn = await ChatControls.RunWithChatControls((ct, mailbox) => client.ChatWithToolsAsync(
                         history,
                         ct,
                         mailbox.TakeAll,
@@ -437,7 +437,7 @@ internal class AgentApp
                 else if (opts.NoStream)
                 {
                     AnsiConsole.Write(new Markup("[green]agent>[/] "));
-                    var turn = await RunWithChatControls((ct, _) => client.ChatAsync(
+                    var turn = await ChatControls.RunWithChatControls((ct, _) => client.ChatAsync(
                         history,
                         ct,
                         CompactHistoryIfNeeded));
@@ -459,7 +459,7 @@ internal class AgentApp
                 else
                 {
                     AnsiConsole.Write(new Markup("[green]agent>[/] "));
-                    var turn = await RunWithChatControls((ct, _) => client.ChatStreamingAsync(
+                    var turn = await ChatControls.RunWithChatControls((ct, _) => client.ChatStreamingAsync(
                         history,
                         ct,
                         CompactHistoryIfNeeded));
@@ -473,7 +473,7 @@ internal class AgentApp
 
                 turnCompleted = true;
             }
-            catch (SteeringCommentException ex)
+            catch (ChatControls.SteeringCommentException ex)
             {
                 RollbackAfterLastUserMessage(history);
                 conversation.Save(history);
@@ -516,7 +516,7 @@ internal class AgentApp
             }
 
             var queuedInput = queuedSteeringComments.Count > 0
-                ? FormatSteeringComments(queuedSteeringComments)
+                ? ChatControls.FormatSteeringComments(queuedSteeringComments)
                 : null;
 
             if (turnCompleted && goal?.IsActive == true)
@@ -529,7 +529,7 @@ internal class AgentApp
                 try
                 {
                     AnsiConsole.MarkupLine("[dim]Evaluating goal...[/]");
-                    var evaluation = await RunWithEscapeCancel(ct =>
+                    var evaluation = await ChatControls.RunWithEscapeCancel(ct =>
                         EvaluateGoalWithRecoveryAsync(
                             goalEvaluator,
                             modelReadiness,
@@ -600,27 +600,6 @@ internal class AgentApp
         return 0;
     }
 
-    private static async Task<T> RunWithEscapeCancel<T>(Func<CancellationToken, Task<T>> action)
-    {
-        using var cts = new CancellationTokenSource();
-        var actionTask = action(cts.Token);
-        var escapeTask = WatchEscapeForCancelAsync(cts);
-
-        try
-        {
-            var completed = await Task.WhenAny(actionTask, escapeTask);
-            if (completed == escapeTask && cts.IsCancellationRequested)
-                throw new OperationCanceledException(cts.Token);
-
-            return await actionTask;
-        }
-        finally
-        {
-            cts.Cancel();
-            try { await escapeTask; } catch { }
-        }
-    }
-
     private static async Task<GoalEvaluation> EvaluateGoalWithRecoveryAsync(
         GoalEvaluator evaluator,
         ModelReadinessService modelReadiness,
@@ -646,55 +625,6 @@ internal class AgentApp
                 : "[dim]Model runtime recovered. Retrying goal evaluation...[/]");
             return await evaluator.EvaluateAsync(condition, history, cancellationToken);
         }
-    }
-
-    /// <summary>
-    /// Runs a chat turn while accepting Escape cancellation and a <c>btw</c>
-    /// steering comment from the terminal.
-    /// </summary>
-    private static async Task<(T Result, IReadOnlyList<string> PendingComments)> RunWithChatControls<T>(Func<CancellationToken, SteeringMailbox, Task<T>> action)
-    {
-        using var cts = new CancellationTokenSource();
-        var mailbox = new SteeringMailbox();
-        var actionTask = action(cts.Token, mailbox);
-        var controlTask = WatchChatControlsAsync(cts, mailbox);
-
-        try
-        {
-            var completed = await Task.WhenAny(actionTask, controlTask);
-            if (completed == controlTask)
-            {
-                var comment = await controlTask;
-                if (!string.IsNullOrEmpty(comment))
-                {
-                    // Do not start the resumed turn until the cancelled one has
-                    // fully stopped mutating history or writing to the terminal.
-                    try { await actionTask; } catch { }
-                    throw new SteeringCommentException(comment);
-                }
-
-                throw new OperationCanceledException(cts.Token);
-            }
-
-            var result = await actionTask;
-            // Stop the console watcher before draining its queue, so a comment
-            // typed as the turn finishes cannot be stranded in the mailbox.
-            cts.Cancel();
-            try { await controlTask; } catch { }
-            return (result, mailbox.TakeAll());
-        }
-        finally
-        {
-            cts.Cancel();
-            try { await controlTask; } catch { }
-        }
-    }
-
-    private static string FormatSteeringComments(IReadOnlyList<string> comments)
-    {
-        return comments.Count == 1
-            ? $"User steering comment: {comments[0]}"
-            : "User steering comments:\n" + string.Join("\n", comments.Select(comment => $"- {comment}"));
     }
 
     private static string BuildGoalDirective(string condition, string? evaluatorReason)
@@ -836,172 +766,6 @@ internal class AgentApp
             history.RemoveRange(lastUserIdx + 1, history.Count - lastUserIdx - 1);
     }
 
-    private static async Task WatchEscapeForCancelAsync(CancellationTokenSource cts)
-    {
-        while (!cts.IsCancellationRequested)
-        {
-            try
-            {
-                if (Console.KeyAvailable)
-                {
-                    var key = Console.ReadKey(intercept: true);
-                    if (key.Key == ConsoleKey.Escape)
-                    {
-                        AnsiConsole.MarkupLine("\n[dim]Cancelling...[/]");
-                        cts.Cancel();
-                        return;
-                    }
-                }
-            }
-            catch (InvalidOperationException)
-            {
-                return;
-            }
-
-            try
-            {
-                await Task.Delay(25, cts.Token);
-            }
-            catch (OperationCanceledException)
-            {
-                return;
-            }
-        }
-    }
-
-    private static async Task<string?> WatchChatControlsAsync(CancellationTokenSource cts, SteeringMailbox mailbox)
-    {
-        var input = new StringBuilder();
-        bool promptShown = false;
-
-        while (!cts.IsCancellationRequested)
-        {
-            try
-            {
-                if (Console.KeyAvailable)
-                {
-                    var key = Console.ReadKey(intercept: true);
-                    if (key.Key == ConsoleKey.Escape)
-                    {
-                        AnsiConsole.MarkupLine("\n[dim]Cancelling...[/]");
-                        cts.Cancel();
-                        return null;
-                    }
-
-                    if (key.Key == ConsoleKey.Enter)
-                    {
-                        var submittedInput = input.ToString();
-                        if (string.IsNullOrWhiteSpace(submittedInput))
-                        {
-                            if (promptShown)
-                            {
-                                Console.WriteLine();
-                                input.Clear();
-                                promptShown = false;
-                            }
-
-                            continue;
-                        }
-
-                        Console.WriteLine();
-                        if (SteeringComment.TryParse(submittedInput, out var comment, out var deferUntilToolCall))
-                        {
-                            if (deferUntilToolCall)
-                            {
-                                mailbox.Enqueue(comment);
-                                AnsiConsole.MarkupLine("[dim]Steering comment queued for the next tool call.[/]");
-                                input.Clear();
-                                promptShown = false;
-                                continue;
-                            }
-
-                            cts.Cancel();
-                            return comment;
-                        }
-
-                        AnsiConsole.MarkupLine("[yellow]Enter a steering comment, or Escape to cancel.[/]");
-                        input.Clear();
-                        promptShown = false;
-                        continue;
-                    }
-
-                    if (key.Key == ConsoleKey.Backspace)
-                    {
-                        if (input.Length > 0)
-                        {
-                            input.Length--;
-                            Console.Write("\b \b");
-                        }
-                        continue;
-                    }
-
-                    if (!char.IsControl(key.KeyChar))
-                    {
-                        if (!promptShown)
-                        {
-                            AnsiConsole.Write(new Markup("\n[blue]steer>[/] "));
-                            promptShown = true;
-                        }
-
-                        input.Append(key.KeyChar);
-                        Console.Write(key.KeyChar);
-                    }
-                }
-            }
-            catch (InvalidOperationException)
-            {
-                return null;
-            }
-
-            try
-            {
-                await Task.Delay(25, cts.Token);
-            }
-            catch (OperationCanceledException)
-            {
-                return null;
-            }
-        }
-
-        return null;
-    }
-
-    private sealed class SteeringCommentException : OperationCanceledException
-    {
-        public string Comment { get; }
-
-        public SteeringCommentException(string comment)
-            : base("Agent turn was steered by the user.")
-        {
-            Comment = comment;
-        }
-    }
-
-    private sealed class SteeringMailbox
-    {
-        private readonly object _sync = new();
-        private readonly List<string> _comments = [];
-
-        public void Enqueue(string comment)
-        {
-            lock (_sync)
-                _comments.Add(comment);
-        }
-
-        public IReadOnlyList<string> TakeAll()
-        {
-            lock (_sync)
-            {
-                if (_comments.Count == 0)
-                    return [];
-
-                var comments = _comments.ToArray();
-                _comments.Clear();
-                return comments;
-            }
-        }
-    }
-
     private static async Task<(AgentClient? newClient, bool shouldRestart)> HandleModelCommandInline(string rest, AgentConfig config, string[]? tools, McpService? mcpService, int skillsCount)
     {
         AgentClient? newClient = null;
@@ -1009,7 +773,7 @@ internal class AgentApp
 
         if (string.IsNullOrWhiteSpace(rest))
         {
-            var selectedProfile = await PromptForModelProfile(config);
+            var selectedProfile = await ModelsCommand.PromptForModelProfile(config);
             if (selectedProfile is null)
                 return (newClient, shouldRestart);
 
@@ -1029,7 +793,7 @@ internal class AgentApp
         switch (subcommand)
         {
             case "list":
-                ShowModelProfiles(config);
+                ModelsCommand.ShowModelProfiles(config);
                 break;
             case "switch":
             case "use":
@@ -1039,7 +803,7 @@ internal class AgentApp
                     AnsiConsole.MarkupLine("[yellow]Usage: /model switch <name>[/]\n");
                     return (newClient, shouldRestart);
                 }
-                if (TrySwitchProfile(config, name))
+                if (ModelsCommand.TrySwitchProfile(config, name))
                 {
                     (newClient, shouldRestart) = await CreateClientAfterProfileSwitch(config, tools, mcpService, skillsCount);
                 }
@@ -1055,7 +819,7 @@ internal class AgentApp
                 break;
             default:
                 // Treat unknown subcommand as a profile name to switch to
-                if (TrySwitchProfile(config, parts[0]))
+                if (ModelsCommand.TrySwitchProfile(config, parts[0]))
                 {
                     (newClient, shouldRestart) = await CreateClientAfterProfileSwitch(config, tools, mcpService, skillsCount);
                 }
@@ -1069,68 +833,9 @@ internal class AgentApp
         return (newClient, shouldRestart);
     }
 
-    private static async Task<string?> PromptForModelProfile(AgentConfig config)
-    {
-        if (Console.IsInputRedirected || Console.IsOutputRedirected)
-        {
-            ShowModelProfiles(config);
-            return null;
-        }
-
-        var providers = ModelSelection.BuildProviderChoices(config);
-        if (providers.Count == 0)
-        {
-            ShowModelProfiles(config);
-            return null;
-        }
-
-        var cancelProvider = new ModelProviderSelection(null, "[dim]Cancel[/]");
-        while (true)
-        {
-            var provider = providers.Count == 1 ? providers[0] : AnsiConsole.Prompt(
-                new SelectionPrompt<ModelProviderSelection> { CancelResult = () => cancelProvider }
-                    .Title("Model provider")
-                    .PageSize(12)
-                    .EnableSearch()
-                    .SearchPlaceholderText("[grey]Type to search providers[/]")
-                    .UseConverter(choice => choice.Label)
-                    .AddChoices(providers.Append(cancelProvider)));
-            if (provider == cancelProvider)
-                return null;
-
-            var catalogs = new Dictionary<string, IReadOnlyList<AvailableModel>>();
-            if (provider.Name is not null && config.Providers.TryGetValue(provider.Name, out var settings))
-            {
-                catalogs[provider.Name] = await AnsiConsole.Status().StartAsync("Fetching provider models...",
-                    _ => ModelCatalogService.FetchAsync(settings.BaseUrl, config.GetProviderApiKey(provider.Name)));
-            }
-            var choices = ModelSelection.BuildChoices(config, catalogs, provider.Name).ToList();
-            if (choices.Count == 0)
-                AnsiConsole.MarkupLine("[yellow]No models found for this provider. Use 'sif models add' to add one manually.[/]");
-
-            var back = new ModelSelection(null, null, "", null);
-            choices.Add(back);
-            var selected = AnsiConsole.Prompt(
-                new SelectionPrompt<ModelSelection> { CancelResult = () => back }
-                    .Title($"Model — {provider.Label}")
-                    .PageSize(12)
-                    .EnableSearch()
-                    .SearchPlaceholderText("[grey]Type to search models or profiles[/]")
-                    .UseConverter(choice => choice == back
-                        ? providers.Count > 1 ? "[dim]Back to providers[/]" : "[dim]Cancel[/]"
-                        : choice.Label)
-                    .MoreChoicesText("[grey](Move up and down to show more models)[/]")
-                    .AddChoices(choices));
-            if (selected != back)
-                return selected.GetOrCreateProfile(config);
-            if (providers.Count == 1)
-                return null;
-        }
-    }
-
     private static async Task<(AgentClient? newClient, bool shouldRestart)> SwitchProfileAndCreateClient(string name, AgentConfig config, string[]? tools, McpService? mcpService, int skillsCount)
     {
-        if (!TrySwitchProfile(config, name))
+        if (!ModelsCommand.TrySwitchProfile(config, name))
         {
             AnsiConsole.MarkupLine($"[red]Profile '{name.EscapeMarkup()}' not found. Use '/model list' to see profiles.[/]");
             return (null, false);
@@ -1148,25 +853,6 @@ internal class AgentApp
     }
 
     /// <summary>
-    /// Switch the active profile, persist the change, and print the standard
-    /// "Switched to profile" confirmation. Returns false (without messaging) if
-    /// the profile does not exist, leaving the not-found message to the caller.
-    /// </summary>
-    private static bool TrySwitchProfile(AgentConfig config, string name)
-    {
-        if (!config.SwitchProfile(name))
-            return false;
-
-        config.Save();
-        var profile = config.Profiles[name];
-        string? providerUrl = null;
-        if (!string.IsNullOrEmpty(profile.Provider) && config.Providers.TryGetValue(profile.Provider, out var prov))
-            providerUrl = prov.BaseUrl;
-        AnsiConsole.MarkupLine($"[green]Switched to profile '{name.EscapeMarkup()}': {profile.Model.EscapeMarkup()} @ {providerUrl?.EscapeMarkup() ?? "(none)"}[/]");
-        return true;
-    }
-
-    /// <summary>
     /// After switching profiles, fetch the new model's endpoint info, re-apply the
     /// compaction threshold, and print the refreshed header line.
     /// </summary>
@@ -1175,48 +861,6 @@ internal class AgentApp
         var modelInfo = await FetchModelInfoAsync(config.BaseUrl, config.ApiKey ?? "", config.Model);
         ApplyCompactionThreshold(config, modelInfo.ContextLength);
         AnsiConsole.MarkupLine(BuildChatHeader(config, modelInfo, tools, mcpService, skillsCount));
-    }
-
-    private static void ShowModelProfiles(AgentConfig config)
-    {
-        var profiles = config.Profiles;
-        if (profiles.Count == 0)
-        {
-            AnsiConsole.MarkupLine("[dim]No profiles configured. Use 'sif models add' or 'sif setup'.[/]\n");
-            return;
-        }
-
-        var current = config.CurrentProfile ?? "default";
-        AnsiConsole.MarkupLine($"[bold]Model Profiles[/] [dim](current: {current.EscapeMarkup()})[/]");
-        AnsiConsole.WriteLine();
-
-        var table = new Table();
-        table.AddColumn("Name");
-        table.AddColumn("Model");
-        table.AddColumn("Provider");
-        table.AddColumn("Compact");
-        table.AddColumn("Active");
-
-        foreach (var (name, profile) in profiles.OrderBy(p => p.Key))
-        {
-            var isActive = name == current;
-            var providerLabel = !string.IsNullOrEmpty(profile.Provider) && config.Providers.TryGetValue(profile.Provider, out var prov)
-                ? prov.DisplayLabel.EscapeMarkup()
-                : "[dim](none)[/]";
-            var compactLabel = profile.CompactionThreshold.HasValue
-                ? $"{profile.CompactionThreshold.Value / 1000:0.0}k"
-                : "global";
-            table.AddRow(
-                isActive ? $"[bold]{name.EscapeMarkup()}[/]" : name.EscapeMarkup(),
-                profile.Model.EscapeMarkup(),
-                providerLabel,
-                compactLabel.EscapeMarkup(),
-                isActive ? "[green]✓[/]" : "");
-        }
-
-        AnsiConsole.Write(table);
-        AnsiConsole.WriteLine();
-        AnsiConsole.MarkupLine("[dim]/model to select a profile, /model list to show this table[/]\n");
     }
 
     private static void ShowChatHelp()
@@ -1257,47 +901,6 @@ internal class AgentApp
         AnsiConsole.Write(table);
         AnsiConsole.WriteLine();
     }
-
-    private static string? SelectResumeConversation()
-    {
-        // ConversationStore.List reads only compact session metadata. The message
-        // payload is loaded later, only for the selected /resume <id> command.
-        var sessions = ConversationStore.List();
-        if (sessions.Count == 0)
-        {
-            AnsiConsole.MarkupLine("[dim]No saved conversations yet.[/]\n");
-            return null;
-        }
-
-        var choices = sessions
-            .Select(session => new ResumeChoice(session, FormatResumeChoice(session)))
-            .Append(new ResumeChoice(null, "[dim]Cancel[/]"))
-            .ToList();
-        var selected = AnsiConsole.Prompt(
-            new SelectionPrompt<ResumeChoice>()
-                .Title("[green]Choose a saved conversation[/] [dim](↑/↓ then Enter)[/]")
-                .PageSize(Math.Min(12, choices.Count))
-                .UseConverter(choice => choice.Label)
-                .AddChoices(choices));
-
-        return selected.Session?.Id;
-    }
-
-    internal static string FormatResumeConfirmation(ConversationSession session)
-        => $"[yellow]An unfinished chat [bold]{session.DisplayTitle.EscapeMarkup()}[/] from {session.UpdatedAt.EscapeMarkup()} ({session.MessageCount:N0} messages) was found. Resume it?[/]";
-
-    internal static string FormatResumeChoice(ConversationSession session)
-    {
-        var updatedAt = DateTimeOffset.TryParse(session.UpdatedAt, out var timestamp)
-            ? timestamp.ToString("yyyy-MM-dd HH:mm") + " UTC"
-            : session.UpdatedAt;
-        var state = session.Status.Equals("active", StringComparison.OrdinalIgnoreCase)
-            ? "[yellow]unfinished[/]"
-            : "[dim]closed[/]";
-        return $"[bold]{session.DisplayTitle.EscapeMarkup()}[/]  {state}  [dim]{updatedAt.EscapeMarkup()} · {session.MessageCount:N0} messages · {session.Id.EscapeMarkup()}[/]";
-    }
-
-    private sealed record ResumeChoice(ConversationSession? Session, string Label);
 
     private static void HandleDebugCommand(string command)
     {
@@ -1493,7 +1096,7 @@ internal class AgentApp
                 if (!string.IsNullOrEmpty(systemPrompt))
                     history.Add(new ChatMessage("system", systemPrompt));
                 history.Add(new ChatMessage("user", promptWithEditorContext));
-                var (response, tokenCount) = await RunWithEscapeCancel(ct => client.ChatWithToolsAsync(
+                var (response, tokenCount) = await ChatControls.RunWithEscapeCancel(ct => client.ChatWithToolsAsync(
                     history,
                     ct,
                     streaming: !opts.NoStream));
@@ -1621,7 +1224,7 @@ internal class AgentApp
             ? (false, (string?)null)
             : (true, apiKey);
 
-        var model = await PromptForModelAsync(baseUrl, finalApiKey ?? "", config.Model);
+        var model = await ModelsCommand.PromptForModelAsync(baseUrl, finalApiKey ?? "", config.Model);
 
         var tools = AnsiConsole.Prompt(
             new TextPrompt<string>("Tools")
@@ -1652,49 +1255,6 @@ internal class AgentApp
         if (firstLaunch && AnsiConsole.Confirm("Install the companion VS Code extension?", true))
             InstallVscodeExtension();
         AnsiConsole.MarkupLine("[dim]Run `sif config` to review or `sif setup` to change these values later.[/]\n");
-    }
-
-    private static async Task<string> PromptForModelAsync(string baseUrl, string apiKey, string currentModel)
-    {
-        var models = await AnsiConsole.Status().StartAsync("Fetching provider models...",
-            _ => ModelCatalogService.FetchAsync(baseUrl, apiKey));
-        if (models.Count == 0)
-        {
-            AnsiConsole.MarkupLine("[yellow]Could not fetch models from the endpoint; enter the model name manually.[/]");
-            return PromptForManualModel(currentModel);
-        }
-
-        var manualChoice = new AvailableModel("");
-        var choices = models
-            .OrderBy(model => string.Equals(model.Id, currentModel, StringComparison.Ordinal) ? 0 : 1)
-            .ThenBy(model => model.IsLoaded == false ? 1 : 0)
-            .ThenBy(model => model.Id, StringComparer.OrdinalIgnoreCase)
-            .ToList();
-        choices.Add(manualChoice);
-
-        var selected = AnsiConsole.Prompt(
-            new SelectionPrompt<AvailableModel>()
-                .Title("Model")
-                .PageSize(12)
-                .EnableSearch()
-                .SearchPlaceholderText("[grey]Type to search models[/]")
-                .UseConverter(model => model == manualChoice ? "Enter manually..." :
-                    ModelSelection.FormatLabel(model.Id.EscapeMarkup(), model.IsLoaded))
-                .AddChoices(choices));
-
-        return selected == manualChoice
-            ? PromptForManualModel(currentModel)
-            : selected.Id;
-    }
-
-    private static string PromptForManualModel(string currentModel)
-    {
-        return AnsiConsole.Prompt(
-            new TextPrompt<string>("Model name")
-                .DefaultValue(currentModel)
-                .Validate(value => string.IsNullOrWhiteSpace(value)
-                    ? ValidationResult.Error("[red]Model name is required.[/]")
-                    : ValidationResult.Success()));
     }
 
     internal sealed record ModelEndpointInfo(int? ContextLength, decimal? OutputPricePerMillion);
@@ -2191,327 +1751,6 @@ internal class AgentApp
         return null;
     }
 
-    private static async Task<int> RunSecure(string[] args)
-    {
-        var credentialStore = SecureCredentialStoreFactory.Create();
-        var config = AgentConfig.Load();
-
-        if (args.Length == 0 || args[0] == "help")
-        {
-            AnsiConsole.MarkupLine("[bold]sif secure[/] - Manage secure API key storage");
-            AnsiConsole.WriteLine();
-            AnsiConsole.MarkupLine("  [bold]migrate[/]  Move all API keys (global and profiles) to secure storage");
-            AnsiConsole.MarkupLine("  [bold]status[/]   Show status of secure API key storage");
-            AnsiConsole.MarkupLine("  [bold]clear[/]    Clear secure storage");
-            AnsiConsole.MarkupLine("  [bold]restore[/]  Restore API keys from secure storage (not recommended)");
-            return 0;
-        }
-
-        var subcommand = args[0].ToLowerInvariant();
-
-        switch (subcommand)
-        {
-            case "migrate":
-                bool migrationsPerformed = false;
-
-                // Migrate providers (API keys are now stored on providers, not profiles)
-                foreach (var provider in config.Providers.Values)
-                {
-                    if (!string.IsNullOrEmpty(provider.ApiKey))
-                    {
-                        var credentialName = $"api-key-{provider.Name}";
-                        // Only drop the plain-text key once it can be read back unchanged.
-                        var success = await credentialStore.StoreAsync(credentialName, provider.ApiKey)
-                            && await credentialStore.RetrieveAsync(credentialName) == provider.ApiKey;
-                        if (success)
-                        {
-                            provider.ApiKey = null;
-                            provider.UseSecureApiKeyStorage = true;
-                            migrationsPerformed = true;
-                        }
-                        else
-                        {
-                            AnsiConsole.MarkupLine($"[red]✗ Failed to migrate API key for provider '{provider.Name}'[/]");
-                        }
-                    }
-                }
-
-                if (migrationsPerformed)
-                {
-                    config.Save();
-                    AnsiConsole.MarkupLine("[green]✓ All API keys migrated to secure storage.[/]");
-                }
-                else
-                {
-                    AnsiConsole.MarkupLine("[yellow]No plain-text API keys found to migrate.[/]");
-                }
-                return 0;
-
-            case "status":
-                AnsiConsole.MarkupLine($"[bold]Secure Credential Storage Status[/] [dim]({credentialStore.StorageType})[/]");
-                var table = new Table();
-                table.AddColumn("Type");
-                table.AddColumn("Name");
-                table.AddColumn("Secure");
-                
-                foreach(var p in config.Providers.Values)
-                {
-                    table.AddRow("Provider", p.Name, p.UseSecureApiKeyStorage ? "[green]Yes[/]" : "[red]No[/]");
-                }
-                AnsiConsole.Write(table);
-                return 0;
-
-            case "clear":
-                // ... (implementation for clearing all keys)
-                AnsiConsole.MarkupLine("[yellow]Clear command not yet fully implemented for all keys.[/]");
-                return 1;
-
-            case "restore":
-                // ... (implementation for restoring keys)
-                AnsiConsole.MarkupLine("[yellow]Restore command not yet fully implemented for all keys.[/]");
-                return 1;
-
-            default:
-                AnsiConsole.MarkupLine($"[red]Unknown secure command: {subcommand}[/]");
-                return 1;
-        }
-    }
-
-    private static async Task<int> RunModels(string[] args)
-    {
-        var config = AgentConfig.Load();
-
-        if (args.Length == 0 || args[0] == "list")
-        {
-            ShowModelsList(config);
-            return 0;
-        }
-
-        var subcommand = args[0];
-
-        return subcommand switch
-        {
-            "add" => await AddProfile(config, args.Skip(1).ToArray()),
-            "switch" => await SwitchProfile(config, args.Skip(1).ToArray()),
-            "remove" => RemoveProfile(config, args.Skip(1).ToArray()),
-            _ => ShowHelpAndExit("Unknown subcommand. Use: add, switch, remove, list"),
-        };
-    }
-
-    private static void ShowModelsList(AgentConfig config)
-    {
-        var profiles = config.Profiles;
-        if (profiles.Count == 0)
-        {
-            AnsiConsole.MarkupLine("[dim]No profiles configured. Use 'sif models add <name> --url <url> --model <model>' to add one.[/]");
-            AnsiConsole.MarkupLine("[dim]Or use 'sif setup' for interactive setup.[/]");
-            return;
-        }
-
-        AnsiConsole.MarkupLine($"[bold]Model Profiles[/] [dim](current: {config.CurrentProfile ?? "default"})[/]");
-        AnsiConsole.WriteLine();
-
-        var table = new Table();
-        table.AddColumn("Name");
-        table.AddColumn("Model");
-        table.AddColumn("Provider");
-        table.AddColumn("Compact");
-        table.AddColumn("Active");
-
-        foreach (var (name, profile) in profiles.OrderBy(p => p.Key))
-        {
-            var isActive = (config.CurrentProfile ?? "default") == name;
-            var compactLabel = profile.CompactionThreshold.HasValue
-                ? $"{profile.CompactionThreshold.Value / 1000:0.0}k"
-                : "[dim]global[/]";
-
-            table.AddRow(
-                isActive ? $"[bold]{name.EscapeMarkup()}[/]" : name.EscapeMarkup(),
-                profile.Model.EscapeMarkup(),
-                profile.Provider?.EscapeMarkup() ?? "[dim](none)[/]",
-                compactLabel,
-                isActive ? "[green]✓[/]" : "");
-        }
-
-        AnsiConsole.Write(table);
-        AnsiConsole.WriteLine();
-        AnsiConsole.MarkupLine("[dim]Use 'sif models switch' to browse models, or 'sif models switch <name>' to change profiles.[/]");
-        AnsiConsole.MarkupLine("[dim]Use 'sif models add <name> --url <url> --model <model> [--compact <tokens>] [--timeout <seconds>]' to add a profile.[/]");
-        AnsiConsole.MarkupLine("[dim]Use 'sif models remove <name>' to delete a profile.[/]");
-    }
-
-    private static async Task<int> AddProfile(AgentConfig config, string[] args)
-    {
-        if (args.Length == 0)
-        {
-            AnsiConsole.MarkupLine("[yellow]Usage: sif models add <name> --url <url> --model <model> [--key <key>] [--compact <threshold>] [--timeout <seconds>][/]");
-            return 1;
-        }
-
-        var name = args[0];
-        string? baseUrl = null, apiKey = null, model = null;
-        int? compactThreshold = null;
-        int? modelTimeoutSeconds = null;
-        bool nextIsValue = false;
-        string? pendingFlag = null;
-
-        for (var i = 1; i < args.Length; i++)
-        {
-            if (nextIsValue)
-            {
-                nextIsValue = false;
-                if (pendingFlag == "--url" || pendingFlag == "-u") baseUrl = args[i];
-                else if (pendingFlag == "--key" || pendingFlag == "-k") apiKey = args[i];
-                else if (pendingFlag == "--model" || pendingFlag == "-m") model = args[i];
-                else if (pendingFlag == "--compact" || pendingFlag == "--compact-threshold")
-                {
-                    if (int.TryParse(args[i], out var compact)) compactThreshold = compact;
-                }
-                else if (pendingFlag == "--timeout" || pendingFlag == "--model-timeout")
-                {
-                    if (int.TryParse(args[i], out var timeout)) modelTimeoutSeconds = timeout;
-                }
-                pendingFlag = null;
-                continue;
-            }
-
-            if (args[i] is "--url" or "-u" or "--key" or "-k" or "--model" or "-m" or "--compact" or "--compact-threshold" or "--timeout" or "--model-timeout")
-            {
-                nextIsValue = true;
-                pendingFlag = args[i];
-                continue;
-            }
-
-            if (args[i].StartsWith("--url=")) baseUrl = args[i]["--url=".Length..];
-            else if (args[i].StartsWith("-u=")) baseUrl = args[i][3..];
-            else if (args[i].StartsWith("--key=")) apiKey = args[i]["--key=".Length..];
-            else if (args[i].StartsWith("-k=")) apiKey = args[i][3..];
-            else if (args[i].StartsWith("--model=")) model = args[i]["--model=".Length..];
-            else if (args[i].StartsWith("-m=")) model = args[i][3..];
-            else if (args[i].StartsWith("--compact="))
-            {
-                var val = args[i]["--compact=".Length..];
-                if (int.TryParse(val, out var compact)) compactThreshold = compact;
-            }
-            else if (args[i].StartsWith("--compact-threshold="))
-            {
-                var val = args[i]["--compact-threshold=".Length..];
-                if (int.TryParse(val, out var compact)) compactThreshold = compact;
-            }
-            else if (args[i].StartsWith("--timeout="))
-            {
-                var val = args[i]["--timeout=".Length..];
-                if (int.TryParse(val, out var timeout)) modelTimeoutSeconds = timeout;
-            }
-            else if (args[i].StartsWith("--model-timeout="))
-            {
-                var val = args[i]["--model-timeout=".Length..];
-                if (int.TryParse(val, out var timeout)) modelTimeoutSeconds = timeout;
-            }
-        }
-
-        if (string.IsNullOrEmpty(baseUrl))
-        {
-            AnsiConsole.MarkupLine("[yellow]--url is required.[/]");
-            return 1;
-        }
-        if (string.IsNullOrEmpty(model))
-        {
-            if (Console.IsInputRedirected || Console.IsOutputRedirected)
-            {
-                AnsiConsole.MarkupLine("[yellow]--model is required in a non-interactive terminal.[/]");
-                return 1;
-            }
-            model = await PromptForModelAsync(baseUrl, apiKey ?? "", config.Model);
-        }
-
-        if (config.Profiles.ContainsKey(name))
-        {
-            if (!AnsiConsole.Confirm($"Profile '{name.EscapeMarkup()}' already exists. Overwrite?", false))
-                return 1;
-        }
-
-        // Create or update the provider
-        var providerName = name;
-        config.Providers[providerName] = new ProviderConfig
-        {
-            Name = providerName,
-            BaseUrl = baseUrl.TrimEnd('/'),
-            ApiKey = string.IsNullOrEmpty(apiKey) ? null : apiKey,
-            TimeoutSeconds = modelTimeoutSeconds
-        };
-
-        config.Profiles[name] = new ModelProfile
-        {
-            Name = name,
-            Provider = providerName,
-            Model = model,
-            Temperature = null,
-            MaxTokens = null,
-            ThinkingEnabled = true,
-            CompactionThreshold = compactThreshold
-        };
-
-        // If this is the first profile or user wants to switch to it, make it active
-        if (config.CurrentProfile == null || config.Profiles.Count == 1)
-            config.CurrentProfile = name;
-
-        config.Save();
-        AnsiConsole.MarkupLine($"[green]Profile '{name.EscapeMarkup()}' saved.[/]");
-        return 0;
-    }
-
-    private static async Task<int> SwitchProfile(AgentConfig config, string[] args)
-    {
-        var name = args.Length == 0 ? await PromptForModelProfile(config) : args[0];
-        if (name is null)
-            return 0;
-        if (TrySwitchProfile(config, name))
-            return 0;
-
-        AnsiConsole.MarkupLine($"[red]Profile '{name.EscapeMarkup()}' not found. Use 'sif models list' to see available profiles.[/]");
-        return 1;
-    }
-
-    private static int RemoveProfile(AgentConfig config, string[] args)
-    {
-        if (args.Length == 0)
-        {
-            AnsiConsole.MarkupLine("[yellow]Usage: sif models remove <name>[/]");
-            return 1;
-        }
-
-        var name = args[0];
-        if (!config.Profiles.ContainsKey(name))
-        {
-            AnsiConsole.MarkupLine($"[red]Profile '{name.EscapeMarkup()}' not found.[/]");
-            return 1;
-        }
-
-        var force = args.Length > 1 && (args[1] is "-y" or "--yes" or "--force");
-
-        if (config.Profiles.Count == 1)
-        {
-            AnsiConsole.MarkupLine("[yellow]Cannot remove the last profile. Use 'sif config --set' to change settings instead.[/]");
-            return 1;
-        }
-
-        if (!force && !AnsiConsole.Confirm($"Remove profile '{name.EscapeMarkup()}'?", false))
-            return 1;
-
-        config.Profiles.Remove(name);
-
-        if (config.CurrentProfile == name)
-        {
-            config.CurrentProfile = config.Profiles.Keys.First();
-            AnsiConsole.MarkupLine($"[dim]Switched to profile '{config.CurrentProfile.EscapeMarkup()}' (was active).[/]");
-        }
-
-        config.Save();
-        AnsiConsole.MarkupLine($"[green]Profile '{name.EscapeMarkup()}' removed.[/]");
-        return 0;
-    }
-
     private static int ShowHelpAndExit(string message)
     {
         AnsiConsole.MarkupLine($"[yellow]{message.EscapeMarkup()}[/]");
@@ -2725,559 +1964,5 @@ internal class AgentApp
         var errorTask = process.StandardError.ReadToEndAsync();
         await process.WaitForExitAsync();
         return (process.ExitCode, await outputTask, await errorTask);
-    }
-
-    private readonly record struct SlashSuggestion(string Insert, string Display, string Description);
-
-    private static readonly (string Name, string Description, bool TakesArgs)[] ChatSlashCommands =
-    [
-        ("/help", "Show available commands", false),
-        ("/clear", "Clear conversation history and the active goal; keep the system prompt", false),
-        ("/compact", "Summarize older conversation history now", false),
-        ("/context", "Show the last model request and persisted-state summary", true),
-        ("/goal", "Set, inspect, or clear a session goal", true),
-        ("/model", "Select a saved profile or provider model, or switch by name", true),
-        ("/resume", "Load a saved conversation", true),
-        ("/sys", "Change the system prompt", true),
-        ("/vscode", "Show detected VS Code terminal/editor context", false),
-        ("/debug", "Show recent errors", true),
-        ("/quit", "Exit the chat session", false),
-        ("/exit", "Exit the chat session", false),
-    ];
-
-    private static readonly Dictionary<string, (string Name, string Description, bool TakesArgs)[]> ChatSlashSubcommands =
-        new(StringComparer.OrdinalIgnoreCase)
-        {
-            ["/context"] =
-            [
-                ("stats", "Show the last model request and persisted-state summary", false),
-                ("full", "Show the complete last model request and tool schemas", false),
-                ("history", "Show persisted conversation history", false),
-                ("list", "List stored context entries", false),
-                ("search", "Search stored context", true),
-                ("read", "Read a stored entry by id, optionally focused by query", true),
-                ("delete", "Delete a stored context entry", true),
-                ("drop", "Remove recent non-system chat messages", true),
-                ("clear", "Clear conversation history and keep the system prompt", false),
-                ("clear-history", "Clear conversation history and keep the system prompt", false),
-                ("clear-store", "Delete stored context entries for this session", false),
-                ("clear all", "Clear chat history and stored context", false),
-                ("help", "Show available commands", false),
-            ],
-            ["/model"] =
-            [
-                ("list", "List model profiles and show current one", false),
-            ],
-            ["/goal"] =
-            [
-                ("clear", "Clear the active goal", false),
-            ],
-            ["/debug"] =
-            [
-                ("latest", "Show full details of the most recent error", false),
-                ("list", "Show recent error entries", false),
-            ],
-        };
-
-    private static List<SlashSuggestion> ComputeSlashSuggestions(string text)
-    {
-        if (text.Length == 0 || text[0] != '/' || text.Contains('\n'))
-            return [];
-
-        var firstSpace = text.IndexOf(' ');
-        if (firstSpace < 0)
-        {
-            return ChatSlashCommands
-                .Where(c => c.Name.StartsWith(text, StringComparison.OrdinalIgnoreCase))
-                .Select(c => new SlashSuggestion(c.Name + (c.TakesArgs ? " " : ""), c.Name, c.Description))
-                .Take(8)
-                .ToList();
-        }
-
-        var head = text[..firstSpace];
-        if (!ChatSlashSubcommands.TryGetValue(head, out var subs))
-            return [];
-
-        var rest = text[(firstSpace + 1)..].TrimStart();
-        return subs
-            .Where(s => s.Name.StartsWith(rest, StringComparison.OrdinalIgnoreCase))
-            .Select(s => new SlashSuggestion(
-                head + " " + s.Name + (s.TakesArgs ? " " : ""),
-                head + " " + s.Name,
-                s.Description))
-            .Take(8)
-            .ToList();
-    }
-
-    // Pressing Enter on a partial top-level command (e.g. "/c") runs the
-    // highlighted suggestion ("/clear") instead of submitting the fragment.
-    // Subcommands and arguments are left alone so free-form text is never rewritten.
-    internal static string ResolveSlashSubmission(string text, int suggestionIndex = 0)
-    {
-        if (text.Contains(' '))
-            return text;
-
-        var suggestions = ComputeSlashSuggestions(text);
-        if (suggestions.Count == 0 || suggestions.Any(s => s.Display.Equals(text, StringComparison.OrdinalIgnoreCase)))
-            return text;
-
-        return suggestions[Math.Clamp(suggestionIndex, 0, suggestions.Count - 1)].Display;
-    }
-
-    private async Task<string?> ReadChatInputAsync(Lazy<List<string>> files, List<string> inputHistory)
-    {
-        const string PromptText = "> ";
-        const string PromptMarkup = "[blue]>[/] ";
-        var sb = new StringBuilder();
-        int cursor = 0;
-        int historyIndex = inputHistory.Count;
-        string? historyDraft = null;
-        int renderedRowCount = 1;
-        int renderedCursorRow = 0;
-        var currentSuggestions = new List<SlashSuggestion>();
-        int suggestionIndex = 0;
-        bool suggestionNavigated = false;
-        bool suggestionsDismissed = false;
-        bool suggestionNavigationInProgress = false;
-        string suggestionFilter = "";
-        bool redrawPending = false;
-
-        void Redraw()
-        {
-            var width = Math.Max(Console.WindowWidth - 1, 1);
-            var indent = PromptText.Length; // visible characters in "> "
-            var effectiveWidth = Math.Max(width - indent, 1);
-            var text = sb.ToString();
-
-            // While arrowing through suggestions the input holds the highlighted
-            // command, but the list stays filtered by what was originally typed.
-            if (!suggestionNavigationInProgress && text != suggestionFilter)
-            {
-                suggestionFilter = text;
-                suggestionsDismissed = false;
-                suggestionNavigated = false;
-                suggestionIndex = 0;
-            }
-            currentSuggestions = suggestionsDismissed ? [] : ComputeSlashSuggestions(suggestionFilter);
-            if (suggestionIndex >= currentSuggestions.Count)
-                suggestionIndex = 0;
-
-            var lines = text.Split('\n');
-            var wrappedLines = lines
-                .Select(line => TerminalInputLayout.WrapLine(line, effectiveWidth))
-                .ToList();
-            var visibleLines = wrappedLines.Sum(line => line.Count);
-            var cursorPosition = TerminalInputLayout.GetCursorPosition(text, cursor, effectiveWidth, indent);
-
-            // Move from the old cursor position back to the top of the previous render.
-            for (int i = 0; i < renderedCursorRow; i++)
-                Console.Write("\x1b[A");
-
-            // Clear the whole previous render, including rows left behind after deletions.
-            Console.Write("\r");
-            for (int i = 0; i < renderedRowCount; i++)
-            {
-                Console.Write("\x1b[2K");
-                if (i < renderedRowCount - 1)
-                    Console.Write("\x1b[B");
-            }
-
-            for (int i = 0; i < renderedRowCount - 1; i++)
-                Console.Write("\x1b[A");
-
-            // Re-render from scratch and wrap manually so long input lines have stable rows.
-            AnsiConsole.Write(new Markup(PromptMarkup));
-            for (int i = 0; i < wrappedLines.Count; i++)
-            {
-                var segments = wrappedLines[i];
-                for (int segmentIndex = 0; segmentIndex < segments.Count; segmentIndex++)
-                {
-                    if (segmentIndex > 0)
-                        Console.Write("\n" + new string(' ', indent));
-
-                    Console.Write(segments[segmentIndex]);
-                }
-
-                if (i < wrappedLines.Count - 1) Console.Write("\n" + new string(' ', indent));
-            }
-
-            if (currentSuggestions.Count > 0)
-            {
-                var pad = currentSuggestions.Max(s => s.Display.Length) + 2;
-                for (int i = 0; i < currentSuggestions.Count; i++)
-                {
-                    var suggestion = currentSuggestions[i];
-                    var line = "  " + suggestion.Display.PadRight(pad) + suggestion.Description;
-                    if (line.Length > width)
-                        line = line[..width];
-                    Console.Write("\n" + (i == suggestionIndex ? "\x1b[1;36m" : "\x1b[2m") + line + "\x1b[0m");
-                }
-            }
-
-            var totalRows = visibleLines + currentSuggestions.Count;
-            for (int i = 0; i < totalRows - cursorPosition.Row - 1; i++)
-                Console.Write("\x1b[A");
-
-            Console.Write("\r");
-            for (int i = 0; i < cursorPosition.Column; i++)
-                Console.Write("\x1b[C");
-
-            renderedRowCount = totalRows;
-            renderedCursorRow = cursorPosition.Row;
-            redrawPending = false;
-        }
-
-        void SetInput(string text)
-        {
-            sb.Clear();
-            sb.Append(text);
-            cursor = sb.Length;
-            Redraw();
-        }
-
-        void MoveCursorToRenderedBottom()
-        {
-            for (int i = 0; i < renderedRowCount - renderedCursorRow - 1; i++)
-                Console.Write("\x1b[B");
-
-            Console.Write("\r");
-        }
-
-        bool TryReadEscapeSequence(string sequence)
-        {
-            foreach (var expected in sequence)
-            {
-                var waited = 0;
-                while (!Console.KeyAvailable && waited < 50)
-                {
-                    Thread.Sleep(2);
-                    waited += 2;
-                }
-
-                if (!Console.KeyAvailable)
-                    return false;
-
-                var next = Console.ReadKey(intercept: true);
-                if (next.KeyChar != expected)
-                    return false;
-            }
-
-            return true;
-        }
-
-        async Task<string> ReadBracketedPasteAsync()
-        {
-            var pasted = new BracketedPasteBuffer();
-
-            while (true)
-            {
-                if (!Console.KeyAvailable)
-                {
-                    await Task.Delay(20);
-                    continue;
-                }
-
-                var next = Console.ReadKey(intercept: true);
-                if (pasted.Append(next.KeyChar))
-                    return pasted.GetText();
-            }
-        }
-
-        Console.Write("\u001b[?2004h");
-        try
-        {
-            AnsiConsole.Write(new Markup(PromptMarkup));
-
-            while (true)
-            {
-                if (!Console.KeyAvailable)
-                {
-                    await Task.Delay(20);
-                    continue;
-                }
-
-                var key = Console.ReadKey(intercept: true);
-                var hasQueuedWindowsInput = OperatingSystem.IsWindows() && Console.KeyAvailable;
-
-                void RedrawAfterEdit()
-                {
-                    if (hasQueuedWindowsInput)
-                        redrawPending = true;
-                    else
-                        Redraw();
-                }
-
-                if (key.Key == ConsoleKey.Escape && TryReadEscapeSequence("[200~"))
-                {
-                    var pasted = await ReadBracketedPasteAsync();
-                    sb.Insert(cursor, pasted);
-                    cursor += pasted.Length;
-                    Redraw();
-                    continue;
-                }
-
-                // Windows console hosts that do not emit bracketed-paste markers
-                // queue pasted text as ordinary key events. If more input follows an
-                // Enter, keep it as part of the paste instead of submitting one line.
-                if (OperatingSystem.IsWindows() &&
-                    TerminalInputClassifier.IsQueuedPasteNewline(key, hasQueuedWindowsInput))
-                {
-                    sb.Insert(cursor, '\n');
-                    cursor++;
-                    RedrawAfterEdit();
-                    continue;
-                }
-
-                void AcceptSuggestion()
-                {
-                    SetInput(currentSuggestions[suggestionIndex].Insert);
-                }
-
-                // Fill the highlighted suggestion into the input line while keeping
-                // the list filtered by what was originally typed.
-                void NavigateToSuggestion()
-                {
-                    suggestionNavigationInProgress = true;
-                    try
-                    {
-                        SetInput(currentSuggestions[suggestionIndex].Insert);
-                    }
-                    finally
-                    {
-                        suggestionNavigationInProgress = false;
-                    }
-                }
-
-                void ClearSuggestions()
-                {
-                    if (currentSuggestions.Count == 0)
-                        return;
-                    suggestionFilter = sb.ToString();
-                    suggestionsDismissed = true;
-                    Redraw();
-                }
-
-                if (key.Key == ConsoleKey.Enter)
-                {
-                    if (redrawPending)
-                        Redraw();
-
-                    if (key.Modifiers.HasFlag(ConsoleModifiers.Alt))
-                    {
-                        sb.Insert(cursor, '\n');
-                        cursor++;
-                        Redraw();
-                        continue;
-                    }
-                    if (currentSuggestions.Count > 0 && suggestionNavigated)
-                    {
-                        AcceptSuggestion();
-                        continue;
-                    }
-                    if (currentSuggestions.Count > 0)
-                    {
-                        var resolved = ResolveSlashSubmission(sb.ToString(), suggestionIndex);
-                        if (resolved != sb.ToString())
-                        {
-                            sb.Clear();
-                            sb.Append(resolved);
-                            cursor = sb.Length;
-                        }
-                    }
-                    ClearSuggestions();
-                    MoveCursorToRenderedBottom();
-                    Console.WriteLine();
-                    return sb.ToString();
-                }
-
-                if (key.Key == ConsoleKey.Backspace)
-                {
-                    if (cursor > 0)
-                    {
-                        sb.Remove(cursor - 1, 1);
-                        cursor--;
-                        Redraw();
-                    }
-                    continue;
-                }
-
-                if (key.Key == ConsoleKey.Delete)
-                {
-                    if (cursor < sb.Length)
-                    {
-                        sb.Remove(cursor, 1);
-                        Redraw();
-                    }
-                    continue;
-                }
-
-                if (key.Key == ConsoleKey.UpArrow)
-                {
-                    if (currentSuggestions.Count > 0)
-                    {
-                        suggestionNavigated = true;
-                        suggestionIndex = (suggestionIndex - 1 + currentSuggestions.Count) % currentSuggestions.Count;
-                        NavigateToSuggestion();
-                        continue;
-                    }
-                    if (inputHistory.Count > 0 && historyIndex > 0)
-                    {
-                        if (historyIndex == inputHistory.Count)
-                            historyDraft = sb.ToString();
-
-                        historyIndex--;
-                        SetInput(inputHistory[historyIndex]);
-                    }
-                    continue;
-                }
-
-                if (key.Key == ConsoleKey.DownArrow)
-                {
-                    if (currentSuggestions.Count > 0)
-                    {
-                        suggestionNavigated = true;
-                        suggestionIndex = (suggestionIndex + 1) % currentSuggestions.Count;
-                        NavigateToSuggestion();
-                        continue;
-                    }
-                    if (historyIndex < inputHistory.Count)
-                    {
-                        historyIndex++;
-                        SetInput(historyIndex == inputHistory.Count ? historyDraft ?? "" : inputHistory[historyIndex]);
-                    }
-                    continue;
-                }
-
-                if (key.Key == ConsoleKey.Home)
-                {
-                    cursor = 0;
-                    Redraw();
-                    continue;
-                }
-
-                if (key.Key == ConsoleKey.End)
-                {
-                    cursor = sb.Length;
-                    Redraw();
-                    continue;
-                }
-
-                if (key.Key == ConsoleKey.LeftArrow)
-                {
-                    if (cursor > 0)
-                    {
-                        cursor--;
-                        Redraw();
-                    }
-                    continue;
-                }
-
-                if (key.Key == ConsoleKey.RightArrow)
-                {
-                    if (cursor < sb.Length)
-                    {
-                        cursor++;
-                        Redraw();
-                    }
-                    continue;
-                }
-
-                if (key.Modifiers.HasFlag(ConsoleModifiers.Control) && key.Key == ConsoleKey.C)
-                {
-                    ClearSuggestions();
-                    return null;
-                }
-
-                if (key.Key == ConsoleKey.Escape)
-                {
-                    ClearSuggestions();
-                    continue;
-                }
-
-                if (key.Key == ConsoleKey.Tab)
-                {
-                    if (currentSuggestions.Count > 0)
-                    {
-                        AcceptSuggestion();
-                        continue;
-                    }
-
-                    // Find the word starting with # before the cursor
-                    string currentText = sb.ToString();
-                    int hashIdx = -1;
-                    for (int i = cursor - 1; i >= 0; i--)
-                    {
-                        if (currentText[i] == '#') { hashIdx = i; break; }
-                        if (char.IsWhiteSpace(currentText[i])) break;
-                    }
-
-                    if (hashIdx >= 0)
-                    {
-                        string prefix = currentText.Substring(hashIdx + 1, cursor - (hashIdx + 1));
-                        var matches = files.Value
-                            .Where(f => f.Contains(prefix, StringComparison.OrdinalIgnoreCase))
-                            .ToList();
-
-                        if (matches.Count > 0)
-                        {
-                            string? choice = null;
-                            if (matches.Count == 1)
-                            {
-                                choice = matches[0];
-                            }
-                            else
-                            {
-                                choice = AnsiConsole.Prompt(
-                                    new SelectionPrompt<string>()
-                                        .Title("Select a file")
-                                        .PageSize(10)
-                                        .AddChoices(matches));
-                            }
-
-                            if (choice != null)
-                            {
-                                sb.Remove(hashIdx + 1, prefix.Length);
-                                sb.Insert(hashIdx + 1, choice);
-                                cursor = hashIdx + 1 + choice.Length;
-                                Redraw();
-                            }
-                        }
-                    }
-                    continue;
-                }
-                else if (!char.IsControl(key.KeyChar))
-                {
-                    sb.Insert(cursor, key.KeyChar);
-                    cursor++;
-                    RedrawAfterEdit();
-                }
-            }
-        }
-        finally
-        {
-            Console.Write("\u001b[?2004l");
-        }
-    }
-
-    private List<string> GetFiles()
-    {
-        var root = Environment.CurrentDirectory;
-        var files = new List<string>();
-        try
-        {
-            var excludeDirs = new HashSet<string> { ".git", "bin", "obj", "node_modules", ".vs", ".vscode", ".gemini" };
-
-            foreach (var file in Directory.EnumerateFiles(root, "*", SearchOption.AllDirectories))
-            {
-                var relative = Path.GetRelativePath(root, file);
-                var parts = relative.Split(Path.DirectorySeparatorChar);
-                if (!parts.Any(p => excludeDirs.Contains(p) || p.StartsWith(".")))
-                {
-                    files.Add(relative.Replace(Path.DirectorySeparatorChar, '/'));
-                }
-            }
-        }
-        catch { }
-        return files;
     }
 }

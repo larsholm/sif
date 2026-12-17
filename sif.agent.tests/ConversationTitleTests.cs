@@ -46,8 +46,8 @@ public sealed class ConversationTitleTests : IDisposable
 
         var session = Assert.Single(ConversationStore.List(_root));
         Assert.Equal("Fix the old project", session.DisplayTitle);
-        Assert.Contains("Fix the old project", AgentApp.FormatResumeConfirmation(session));
-        Assert.Contains("Fix the old project", AgentApp.FormatResumeChoice(session));
+        Assert.Contains("Fix the old project", ResumePicker.FormatConfirmation(session));
+        Assert.Contains("Fix the old project", ResumePicker.FormatChoice(session));
     }
 
     [Fact]
@@ -56,8 +56,8 @@ public sealed class ConversationTitleTests : IDisposable
         var store = ConversationStore.Create(_root, null);
         store.Save([new ChatMessage("user", "Fix [red] markup")]);
 
-        var confirmation = AgentApp.FormatResumeConfirmation(store.Session);
-        var choice = AgentApp.FormatResumeChoice(store.Session);
+        var confirmation = ResumePicker.FormatConfirmation(store.Session);
+        var choice = ResumePicker.FormatChoice(store.Session);
         foreach (var markup in new[] { confirmation, choice })
         {
             Assert.Contains("[bold]Fix [[red]] markup[/]", markup);

@@ -60,9 +60,15 @@ TemporaryDependencyNodeTargetIdentifier=net10.0
 /warnaserror+:NU1605,SYSLIB0011
 
 [sourceFiles]
+Chat/
+ ChatControls.cs
+ ChatInputReader.cs
+ ResumePicker.cs
 Cli/
  CliArgs.cs
  CliParser.cs
+ ModelsCommand.cs
+ SecureCommand.cs
 Models/
  AgentConfig.cs
  ChatMessage.cs
@@ -84,10 +90,12 @@ Services/
  ConversationStore.cs
  DebugLog.cs
  ExecutableLocator.cs
+ FileAccessPolicy.cs
  GoalEvaluator.cs
  GoalLoop.cs
  HistoryCompactor.cs
  HostCapabilities.cs
+ InteractivePrompt.cs
  JsonArgs.cs
  McpService.cs
  ModelCatalogService.cs

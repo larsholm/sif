@@ -31,13 +31,13 @@ public sealed class GeneralBehaviorTests
     [InlineData("hello", "hello")]
     public void EnterOnPartialSlashCommandRunsFirstSuggestion(string typed, string expected)
     {
-        Assert.Equal(expected, AgentApp.ResolveSlashSubmission(typed));
+        Assert.Equal(expected, ChatInputReader.ResolveSlashSubmission(typed));
     }
 
     [Fact]
     public void EnterOnPartialSlashCommandRunsHighlightedSuggestion()
     {
-        Assert.Equal("/compact", AgentApp.ResolveSlashSubmission("/c", suggestionIndex: 1));
+        Assert.Equal("/compact", ChatInputReader.ResolveSlashSubmission("/c", suggestionIndex: 1));
     }
 
     [Fact]

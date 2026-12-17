@@ -18,7 +18,7 @@ sif
 - **Fits long sessions into small context windows.** `sif` detects the model's context window where the server reports it and summarizes older history before it fills up. Large tool results are stored on disk, where the model can search them.
 - **Understands C#.** Roslyn tools find symbols and report compiler errors using your real solution and project files.
 - **Sees what you see in VS Code.** The companion extension shares your open file, cursor, selection, and debug console output.
-- **Checks shell commands before running them.** Every command in a line is checked, including those inside pipes, `$(...)`, and `sh -c`. Unknown commands need your approval, and destructive ones such as `git reset --hard` ask every time.
+- **Checks shell commands before running them.** Every command in a line is checked, including those inside pipes, `$(...)`, and `sh -c`. Unknown commands need your approval, and destructive ones such as `git reset --hard` ask every time. File tools ask before touching anything outside your project.
 
 `sif` also supports [MCP servers](#mcp-servers), [skills](#skills), [model profiles](#models-and-profiles), and [resuming saved chats](#saved-chats).
 
@@ -150,7 +150,11 @@ sif config --set TOOLS=bash,read,edit,write,context,roslyn
 
 Common development commands are allowed by default. When the agent runs an unknown one, you can allow it once, for the session, or always. `sudo` and destructive commands can only be allowed one call at a time.
 
-When input or output is redirected, `sif` cannot ask, so commands that need approval are denied.
+### File approvals
+
+`read`, `write`, `edit`, and `serve` work freely inside the directory you started `sif` in and in the temp directory. Anything else asks first, and you can allow that folder for the rest of the session. Paths are checked after following symlinks. Writes into a `.git` directory, where hooks and config make git run code, ask every time.
+
+When input or output is redirected, `sif` cannot ask, so commands and file access that need approval are denied.
 
 ### C# and Roslyn
 

@@ -1,6 +1,7 @@
 using System.Runtime.InteropServices;
 using System.Text.RegularExpressions;
 using Spectre.Console;
+using sif.agent.Services;
 using static sif.agent.ShellCommandParser;
 
 namespace sif.agent;
@@ -257,10 +258,10 @@ internal static partial class ShellCommandPolicy
             ? new[] { "Allow once", "Deny" }
             : new[] { "Allow once", "Allow for this session", "Allow always", "Deny" };
 
-        var choice = AnsiConsole.Prompt(
+        var choice = InteractivePrompt.Run(() => AnsiConsole.Prompt(
             new SelectionPrompt<string>()
                 .Title("Allow this command?")
-                .AddChoices(choices));
+                .AddChoices(choices)));
 
         if (choice == "Deny")
             return false;

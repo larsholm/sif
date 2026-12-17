@@ -69,14 +69,17 @@ obj/Debug/net10.0/
 AgentClientIntegrationTests.cs
 AssemblyInfo.cs
 BracketedPasteBufferTests.cs
+ChatInputReaderTests.cs
 ChatResponseParsingThinkingTests.cs
 ConversationTitleTests.cs
 DefaultProfileLiveIntegrationTests.cs
+FileAccessPolicyTests.cs
 GeneralBehaviorTests.cs
 GoalEvaluatorTests.cs
 HistoryCompactorTests.cs
 HostCapabilitiesTests.cs
 ModelCatalogTests.cs
+ReadToolTests.cs
 ShellCommandPolicyTests.cs
 SteeringCommentTests.cs
 StreamingLoopDetectorTests.cs
