@@ -20,6 +20,26 @@ public sealed class GeneralBehaviorTests
         Assert.Equal(expected, AgentApp.CalculateAutomaticCompactionThreshold(modelContextLength));
     }
 
+    [Theory]
+    [InlineData("/c", "/clear")]
+    [InlineData("/C", "/clear")]
+    [InlineData("/co", "/compact")]
+    [InlineData("/q", "/quit")]
+    [InlineData("/clear", "/clear")]
+    [InlineData("/zzz", "/zzz")]
+    [InlineData("/goal c", "/goal c")]
+    [InlineData("hello", "hello")]
+    public void EnterOnPartialSlashCommandRunsFirstSuggestion(string typed, string expected)
+    {
+        Assert.Equal(expected, AgentApp.ResolveSlashSubmission(typed));
+    }
+
+    [Fact]
+    public void EnterOnPartialSlashCommandRunsHighlightedSuggestion()
+    {
+        Assert.Equal("/compact", AgentApp.ResolveSlashSubmission("/c", suggestionIndex: 1));
+    }
+
     [Fact]
     public void NativeLmStudioMetadataUsesLoadedInstanceContextInsteadOfModelMaximum()
     {

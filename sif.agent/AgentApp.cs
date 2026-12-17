@@ -2809,6 +2809,21 @@ internal class AgentApp
             .ToList();
     }
 
+    // Pressing Enter on a partial top-level command (e.g. "/c") runs the
+    // highlighted suggestion ("/clear") instead of submitting the fragment.
+    // Subcommands and arguments are left alone so free-form text is never rewritten.
+    internal static string ResolveSlashSubmission(string text, int suggestionIndex = 0)
+    {
+        if (text.Contains(' '))
+            return text;
+
+        var suggestions = ComputeSlashSuggestions(text);
+        if (suggestions.Count == 0 || suggestions.Any(s => s.Display.Equals(text, StringComparison.OrdinalIgnoreCase)))
+            return text;
+
+        return suggestions[Math.Clamp(suggestionIndex, 0, suggestions.Count - 1)].Display;
+    }
+
     private async Task<string?> ReadChatInputAsync(Lazy<List<string>> files, List<string> inputHistory)
     {
         const string PromptText = "> ";
@@ -3058,6 +3073,16 @@ internal class AgentApp
                     {
                         AcceptSuggestion();
                         continue;
+                    }
+                    if (currentSuggestions.Count > 0)
+                    {
+                        var resolved = ResolveSlashSubmission(sb.ToString(), suggestionIndex);
+                        if (resolved != sb.ToString())
+                        {
+                            sb.Clear();
+                            sb.Append(resolved);
+                            cursor = sb.Length;
+                        }
                     }
                     ClearSuggestions();
                     MoveCursorToRenderedBottom();
