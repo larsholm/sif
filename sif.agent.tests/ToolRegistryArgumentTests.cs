@@ -232,6 +232,10 @@ public sealed class ToolRegistryArgumentTests
             }
             """);
 
+        // MSBuildWorkspace does not restore. Since the .NET 11 SDK, an unrestored project resolves no
+        // framework references in a design-time build, so CS0029 would drown in "System not found" errors.
+        await RestoreAsync(dir);
+
         var result = await ToolRegistry.ExecuteAsync(
             "roslyn_get_diagnostics",
             $$"""{"path":"{{JsonString(dir)}}"}""");
@@ -245,6 +249,21 @@ public sealed class ToolRegistryArgumentTests
     }
 
     private static string JsonString(string value) => JsonEncodedText.Encode(value).ToString();
+
+    private static async Task RestoreAsync(string directory)
+    {
+        var startInfo = new System.Diagnostics.ProcessStartInfo("dotnet", ["restore"])
+        {
+            WorkingDirectory = directory,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+        };
+        using var process = System.Diagnostics.Process.Start(startInfo)!;
+        var stdout = process.StandardOutput.ReadToEndAsync();
+        var stderr = process.StandardError.ReadToEndAsync();
+        await process.WaitForExitAsync();
+        Assert.True(process.ExitCode == 0, $"dotnet restore failed:\n{await stdout}\n{await stderr}");
+    }
 
     private static string CreateTempDirectory()
     {

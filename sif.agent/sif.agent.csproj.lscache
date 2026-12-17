@@ -109,6 +109,7 @@ Services/
  ToolRegistry.cs
  ToolSchemas.cs
  UiService.cs
+ UpdateChecker.cs
  VscodeContext.cs
 AgentApp.cs
 ContextCommandHandler.cs
