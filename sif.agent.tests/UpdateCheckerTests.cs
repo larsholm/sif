@@ -66,7 +66,9 @@ public sealed class UpdateCheckerTests
     [Fact]
     public void DeveloperBuildHasNoOrigin()
     {
-        var install = InstallInfo.FromAssembly(typeof(InstallInfo).Assembly);
+        // Use the test assembly: it never carries SifInstallOrigin metadata,
+        // whereas sif.agent itself is stamped "nuget" when CI builds it.
+        var install = InstallInfo.FromAssembly(typeof(UpdateCheckerTests).Assembly);
 
         Assert.False(install.IsNuGet);
         Assert.False(install.IsSource);
