@@ -62,7 +62,7 @@ internal static class ToolSchemas
         {
             tools.Add(OpenAI.Chat.ChatTool.CreateFunctionTool(
                 "read",
-                "Read file contents. Text for text files, file info for binary files.",
+                "Read file contents. Text for text files; PNG, JPEG, GIF and WebP images are shown to you as images; file info for other binary files.",
                 BinaryData.FromString("""
                     {
                         "type": "object",

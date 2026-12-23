@@ -19,6 +19,7 @@ internal static class ChatInputReader
         ("/compact", "Summarize older conversation history now", false),
         ("/context", "Show the last model request and persisted-state summary", true),
         ("/goal", "Set, inspect, or clear a session goal", true),
+        ("/image", "Attach an image file, or the clipboard image, to your next message", true),
         ("/model", "Select a saved profile or provider model, or switch by name", true),
         ("/resume", "Load a saved conversation", true),
         ("/sys", "Change the system prompt", true),
@@ -50,6 +51,10 @@ internal static class ChatInputReader
             ["/model"] =
             [
                 ("list", "List model profiles and show current one", false),
+            ],
+            ["/image"] =
+            [
+                ("clear", "Remove images not yet sent", false),
             ],
             ["/goal"] =
             [

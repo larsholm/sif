@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text.Json.Serialization;
 
 namespace sif.agent.Services;
 
@@ -54,7 +55,11 @@ internal sealed class ConversationStore
 
     public void Save(IReadOnlyList<ChatMessage> history)
     {
-        var messages = history.Select(message => new StoredChatMessage(message.Role, message.Content, message.ToolCallId)).ToList();
+        var messages = history.Select(message => new StoredChatMessage(
+            message.Role,
+            message.Content,
+            message.ToolCallId,
+            message.Images.Count > 0 ? message.Images : null)).ToList();
         var firstUserMessage = messages.FirstOrDefault(message =>
             message.Role.Equals("user", StringComparison.OrdinalIgnoreCase) &&
             !string.IsNullOrWhiteSpace(message.Content));
@@ -170,7 +175,7 @@ internal sealed class ConversationStore
                 return false;
             }
 
-            history = saved.Select(message => new ChatMessage(message.Role, message.Content, message.ToolCallId)).ToList();
+            history = saved.Select(message => new ChatMessage(message.Role, message.Content, message.ToolCallId, message.Images)).ToList();
             if (!string.IsNullOrWhiteSpace(session.ContextSessionId))
                 ContextStore.UseSession(session.ContextSessionId);
             store = new ConversationStore(rootPath, session with { Status = ActiveStatus, Title = session.DisplayTitle });
@@ -319,4 +324,8 @@ internal sealed record ConversationSession(
     public string DisplayTitle => ConversationStore.MakeTitle(string.IsNullOrWhiteSpace(Title) ? Preview : Title);
 }
 
-internal sealed record StoredChatMessage(string Role, string Content, string? ToolCallId);
+internal sealed record StoredChatMessage(
+    string Role,
+    string Content,
+    string? ToolCallId,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] IReadOnlyList<ChatImage>? Images = null);

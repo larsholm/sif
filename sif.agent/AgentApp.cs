@@ -244,6 +244,7 @@ internal class AgentApp
         var inputHistory = new List<string>();
         string? pendingInput = null;
         bool pendingInputIsAutomatic = false;
+        var pendingImages = new List<ChatImage>();
 
         while (running)
         {
@@ -265,8 +266,33 @@ internal class AgentApp
                 {
                     running = false;
                 }
+                else if (trimmed == "/image" || trimmed.StartsWith("/image "))
+                {
+                    var imageArgument = trimmed.Length == "/image".Length ? "" : trimmed["/image".Length..].Trim();
+                    if (imageArgument == "clear")
+                    {
+                        AnsiConsole.MarkupLine($"[dim]Removed {pendingImages.Count:N0} pending {(pendingImages.Count == 1 ? "image" : "images")}.[/]\n");
+                        pendingImages.Clear();
+                    }
+                    else
+                    {
+                        var (image, imageError) = await ImageAttachments.LoadAsync(imageArgument);
+                        if (image is null)
+                        {
+                            AnsiConsole.MarkupLine($"[yellow]{imageError?.EscapeMarkup()}[/]\n");
+                        }
+                        else
+                        {
+                            pendingImages.Add(image);
+                            AnsiConsole.MarkupLine(
+                                $"[dim]Attached {image.Describe().EscapeMarkup()}. It is sent with your next message " +
+                                $"({pendingImages.Count:N0} pending; /image clear removes them).[/]\n");
+                        }
+                    }
+                }
                 else if (trimmed == "/clear")
                 {
+                    pendingImages.Clear();
                     ContextCommandHandler.ClearChatHistory(history);
                     goal = null;
                     conversation.SetGoal(null);
@@ -397,7 +423,10 @@ internal class AgentApp
             }
 
             var historyContent = PrepareUserMessageForHistory(trimmed, tools);
-            history.Add(new ChatMessage("user", historyContent));
+            var messageImages = isAutomaticInput || pendingImages.Count == 0 ? null : pendingImages.ToList();
+            if (messageImages is not null)
+                pendingImages.Clear();
+            history.Add(new ChatMessage("user", historyContent, images: messageImages));
             conversation.Save(history);
 
             if (!isAutomaticInput && goal?.IsActive == true && goal.ConsecutiveTurnsWithoutTools > 0)
@@ -879,6 +908,9 @@ internal class AgentApp
         table.AddRow("[bold]/model[/]", "Select a saved profile or provider model");
         table.AddRow("[bold]/model list[/]", "List model profiles and show current one");
         table.AddRow("[bold]/model <name>[/]", "Switch to a model profile (clears conversation)");
+        table.AddRow("[bold]/image <path>[/]", "Attach a PNG, JPEG, GIF or WebP image to your next message");
+        table.AddRow("[bold]/image[/]", "Attach the image on the clipboard to your next message");
+        table.AddRow("[bold]/image clear[/]", "Remove images not yet sent");
         table.AddRow("[bold]/compact[/]", "Summarize older conversation history now, even below the compaction threshold");
         table.AddRow("[bold]/context[/]", "Show the last model request and persisted-state summary");
         table.AddRow("[bold]/context full[/]", "Show the complete last model request, including tool schemas");

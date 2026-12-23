@@ -174,7 +174,7 @@ internal static class ContextCommandHandler
     private static void ShowMessages(List<ChatMessage> history, string title, bool full)
     {
         var messages = history
-            .Select(message => new ModelRequestMessage(message.Role, message.Content, message.ToolCallId))
+            .Select(message => new ModelRequestMessage(message.Role, message.ContentWithImageNotes(), message.ToolCallId))
             .ToArray();
         ShowMessages(messages, title, full);
     }

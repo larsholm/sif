@@ -51,6 +51,15 @@ internal class AgentClient
     private readonly AgentConfig _config;
     private bool _compactionRequiresReasoning;
 
+    /// <summary>
+    /// Set once the provider has refused image input for this model; images are
+    /// then left out of every request to it. A new client (another model) resets it.
+    /// </summary>
+    private bool _imageInputRejected;
+
+    /// <summary>Most images sent in one request; older ones are left out as text notes.</summary>
+    internal const int MaxImagesPerRequest = 8;
+
     public ModelRequestSnapshot? LastRequestSnapshot { get; private set; }
 
     /// <summary>
@@ -165,7 +174,7 @@ internal class AgentClient
     /// </summary>
     internal int EstimateHistoryTokens(IReadOnlyList<ChatMessage> history)
     {
-        var chars = history.Sum(m => m.Content.Length);
+        var chars = history.Sum(m => m.ApproximateCharacters);
         return (int)Math.Ceiling(chars / (ObservedCharactersPerToken ?? HistoricalCharactersPerToken));
     }
 
@@ -402,7 +411,7 @@ internal class AgentClient
         bool streaming = false,
         HistoryCompaction? maybeCompact = null)
     {
-        var messages = history.Select(m => ToRequestMessage(m)).ToList();
+        var messages = ToRequestMessages(history);
         var requestMessages = history.Select(ToRequestSnapshotMessage).ToList();
         int totalTokens = 0;
         int totalOutputTokens = 0;
@@ -419,7 +428,7 @@ internal class AgentClient
 
         void RebuildRequestFromCompactedHistory()
         {
-            messages = history.Select(ToRequestMessage).ToList();
+            messages = ToRequestMessages(history);
             requestMessages = history.Select(ToRequestSnapshotMessage).ToList();
 
             // History persists this turn's tool calls as assistant text, so a
@@ -557,6 +566,7 @@ internal class AgentClient
                             call.ArgumentsJson)).ToArray()));
 
                     ToolLoop? detectedToolLoop = null;
+                    var toolImages = new List<ChatImage>();
                     for (var toolIndex = 0; toolIndex < toolCalls.Count; toolIndex++)
                     {
                         var normalizedCall = toolCalls[toolIndex];
@@ -582,11 +592,15 @@ internal class AgentClient
                             }
                             else if (IsLocalTool(toolName))
                             {
-                                toolResult = await ToolRegistry.ExecuteAsync(toolName, argsJson, cancellationToken);
+                                var output = await ToolRegistry.ExecuteWithImagesAsync(toolName, argsJson, cancellationToken);
+                                toolResult = output.Text;
+                                toolImages.AddRange(output.Images);
                             }
                             else if (_mcpService != null)
                             {
-                                toolResult = await _mcpService.ExecuteToolAsync(toolName, argsJson);
+                                var output = await _mcpService.ExecuteToolAsync(toolName, argsJson);
+                                toolResult = output.Text;
+                                toolImages.AddRange(output.Images);
                             }
                             else
                             {
@@ -656,6 +670,18 @@ internal class AgentClient
                         var toolCallContent = $"Tool call from prior turn: {toolName} with arguments: {argsJson}\nResult:\n{toolResult}";
                         history.Add(new ChatMessage("assistant", toolCallContent));
                         onHistoryChanged?.Invoke();
+                    }
+
+                    // Tool messages can carry only text, and must directly follow the
+                    // assistant message that made the calls. Images the tools returned
+                    // go after all of them, in one user message.
+                    if (toolImages.Count > 0)
+                    {
+                        var imageMessage = new ChatMessage("user", BuildToolImagesMessage(toolImages), images: toolImages);
+                        history.Add(imageMessage);
+                        onHistoryChanged?.Invoke();
+                        messages.Add(ToRequestMessage(imageMessage, includeImages: !_imageInputRejected));
+                        requestMessages.Add(ToRequestSnapshotMessage(imageMessage));
                     }
 
                     if (takeSteeringComments?.Invoke() is { Count: > 0 } steeringComments)
@@ -741,7 +767,7 @@ internal class AgentClient
         if (maybeCompact is not null)
             _ = await maybeCompact(false, cancellationToken);
 
-        var messages = history.Select(m => ToRequestMessage(m)).ToList();
+        var messages = ToRequestMessages(history);
         var opts = new OpenAI.Chat.ChatCompletionOptions();
         ApplyThinkingOptions(opts);
         CaptureRequest(history.Select(ToRequestSnapshotMessage), opts.Tools, streaming: false);
@@ -780,9 +806,17 @@ internal class AgentClient
     {
         for (var retry = 0; ; retry++)
         {
+            var request = _imageInputRejected ? WithoutImages(messages).ToList() : messages;
             try
             {
-                return await _chatClient.CompleteChatAsync(messages, options, cancellationToken);
+                return await _chatClient.CompleteChatAsync(request, options, cancellationToken);
+            }
+            catch (ClientResultException ex) when (
+                !_imageInputRejected &&
+                HasImages(request) &&
+                ChatResponseParsing.IsImageInputUnsupported(ex))
+            {
+                RecordImageInputRejected(ex);
             }
             catch (Exception ex) when (
                 !cancellationToken.IsCancellationRequested &&
@@ -809,6 +843,7 @@ internal class AgentClient
 
         for (var retry = 0; ; retry++)
         {
+            var request = _imageInputRejected ? WithoutImages(messages).ToList() : messages;
             try
             {
                 var content = new StringBuilder();
@@ -820,7 +855,7 @@ internal class AgentClient
                 var outputTokens = 0;
                 var finishReason = "";
                 var showedReasoning = false;
-                var stream = _chatClient.CompleteChatStreamingAsync(messages, options, cancellationToken);
+                var stream = _chatClient.CompleteChatStreamingAsync(request, options, cancellationToken);
 
                 await foreach (var update in OpenAICompatibleStreaming.ReadAsync(stream, cancellationToken))
                 {
@@ -917,6 +952,13 @@ internal class AgentClient
                     outputTokens,
                     finishReason);
             }
+            catch (ClientResultException ex) when (
+                !_imageInputRejected &&
+                HasImages(request) &&
+                ChatResponseParsing.IsImageInputUnsupported(ex))
+            {
+                RecordImageInputRejected(ex);
+            }
             catch (Exception ex) when (
                 !cancellationToken.IsCancellationRequested &&
                 retry < MaxTransientModelRetries &&
@@ -942,10 +984,30 @@ internal class AgentClient
         CancellationToken cancellationToken = default,
         HistoryCompaction? maybeCompact = null)
     {
+        try
+        {
+            return await ChatStreamingCoreAsync(history, cancellationToken, maybeCompact);
+        }
+        catch (ClientResultException ex) when (
+            !_imageInputRejected &&
+            history.Any(message => message.Role == "user" && message.Images.Count > 0) &&
+            ChatResponseParsing.IsImageInputUnsupported(ex))
+        {
+            // The provider refuses the request before streaming any output.
+            RecordImageInputRejected(ex);
+            return await ChatStreamingCoreAsync(history, cancellationToken, maybeCompact: null);
+        }
+    }
+
+    private async Task<(string Response, int TokenCount)> ChatStreamingCoreAsync(
+        List<ChatMessage> history,
+        CancellationToken cancellationToken,
+        HistoryCompaction? maybeCompact)
+    {
         if (maybeCompact is not null)
             _ = await maybeCompact(false, cancellationToken);
 
-        var messages = history.Select(m => ToRequestMessage(m)).ToList();
+        var messages = ToRequestMessages(history);
         var opts = new OpenAI.Chat.ChatCompletionOptions();
         ApplyThinkingOptions(opts);
         CaptureRequest(history.Select(ToRequestSnapshotMessage), opts.Tools, streaming: true);
@@ -1237,24 +1299,112 @@ internal class AgentClient
 
     private static ModelRequestMessage ToRequestSnapshotMessage(ChatMessage message)
     {
+        var content = message.ContentWithImageNotes();
         return message.Role switch
         {
-            "system" => new ModelRequestMessage("system", message.Content),
-            "assistant" => new ModelRequestMessage("assistant", message.Content),
-            "tool" => new ModelRequestMessage("assistant", $"Prior tool result:\n{message.Content}"),
-            _ => new ModelRequestMessage("user", message.Content),
+            "system" => new ModelRequestMessage("system", content),
+            "assistant" => new ModelRequestMessage("assistant", content),
+            "tool" => new ModelRequestMessage("assistant", $"Prior tool result:\n{content}"),
+            _ => new ModelRequestMessage("user", content) { ImageCount = message.Images.Count },
         };
     }
 
-    private static OpenAI.Chat.ChatMessage ToRequestMessage(ChatMessage msg)
+    internal static string BuildToolImagesMessage(IReadOnlyList<ChatImage> images)
+    {
+        var lines = images.Select(image => "- " + image.Describe());
+        return (images.Count == 1 ? "The image returned by the tool call above:" : "The images returned by the tool calls above:") +
+               "\n" + string.Join('\n', lines) + "\nContinue the task.";
+    }
+
+    /// <summary>
+    /// Builds the provider messages for a history. Only the most recent images are
+    /// sent, and none once the provider has refused image input for this model.
+    /// </summary>
+    private List<OpenAI.Chat.ChatMessage> ToRequestMessages(IReadOnlyList<ChatMessage> history) =>
+        ToRequestMessages(history, imagesAllowed: !_imageInputRejected);
+
+    internal static List<OpenAI.Chat.ChatMessage> ToRequestMessages(IReadOnlyList<ChatMessage> history, bool imagesAllowed)
+    {
+        var imageBudget = imagesAllowed ? MaxImagesPerRequest : 0;
+        var includeImages = new bool[history.Count];
+        for (var i = history.Count - 1; i >= 0 && imageBudget > 0; i--)
+        {
+            if (history[i].Role != "user" || history[i].Images.Count == 0)
+                continue;
+            includeImages[i] = history[i].Images.Count <= imageBudget;
+            imageBudget = includeImages[i] ? imageBudget - history[i].Images.Count : 0;
+        }
+
+        return history.Select((message, i) => ToRequestMessage(message, includeImages[i])).ToList();
+    }
+
+    private static OpenAI.Chat.ChatMessage ToRequestMessage(ChatMessage msg, bool includeImages)
     {
         return msg.Role switch
         {
             "system" => OpenAI.Chat.ChatMessage.CreateSystemMessage(msg.Content),
             "assistant" => OpenAI.Chat.ChatMessage.CreateAssistantMessage(msg.Content),
             "tool" => OpenAI.Chat.ChatMessage.CreateAssistantMessage($"Prior tool result:\n{msg.Content}"),
-            _ => OpenAI.Chat.ChatMessage.CreateUserMessage(msg.Content),
+            _ when msg.Images.Count == 0 => OpenAI.Chat.ChatMessage.CreateUserMessage(msg.Content),
+            _ when !includeImages => OpenAI.Chat.ChatMessage.CreateUserMessage(msg.ContentWithImageNotes("image not sent")),
+            _ => CreateUserMessageWithImages(msg),
         };
+    }
+
+    private static OpenAI.Chat.ChatMessage CreateUserMessageWithImages(ChatMessage msg)
+    {
+        var parts = new List<OpenAI.Chat.ChatMessageContentPart>();
+        if (!string.IsNullOrEmpty(msg.Content))
+            parts.Add(OpenAI.Chat.ChatMessageContentPart.CreateTextPart(msg.Content));
+        foreach (var image in msg.Images)
+        {
+            parts.Add(OpenAI.Chat.ChatMessageContentPart.CreateImagePart(
+                BinaryData.FromBytes(Convert.FromBase64String(image.Base64Data)),
+                image.MediaType));
+        }
+        return OpenAI.Chat.ChatMessage.CreateUserMessage(parts);
+    }
+
+    /// <summary>
+    /// Replaces images in already-built request messages with a text note, for
+    /// a model that refuses image input.
+    /// </summary>
+    private static IEnumerable<OpenAI.Chat.ChatMessage> WithoutImages(IEnumerable<OpenAI.Chat.ChatMessage> messages)
+    {
+        foreach (var message in messages)
+        {
+            if (message is OpenAI.Chat.UserChatMessage user &&
+                user.Content.Any(part => part.Kind == OpenAI.Chat.ChatMessageContentPartKind.Image))
+            {
+                var text = string.Concat(user.Content.Where(part => part.Kind == OpenAI.Chat.ChatMessageContentPartKind.Text).Select(part => part.Text));
+                var omitted = user.Content.Count(part => part.Kind == OpenAI.Chat.ChatMessageContentPartKind.Image);
+                yield return OpenAI.Chat.ChatMessage.CreateUserMessage(
+                    text + $"\n[{omitted} image(s) not sent: the current model does not accept image input]");
+            }
+            else
+            {
+                yield return message;
+            }
+        }
+    }
+
+    private static bool HasImages(IEnumerable<OpenAI.Chat.ChatMessage> messages) =>
+        messages.Any(message => message is OpenAI.Chat.UserChatMessage user &&
+            user.Content.Any(part => part.Kind == OpenAI.Chat.ChatMessageContentPartKind.Image));
+
+    private void RecordImageInputRejected(ClientResultException ex)
+    {
+        _imageInputRejected = true;
+        var reason = ChatResponseParsing.TryReadRawResponse(ex);
+        if (string.IsNullOrWhiteSpace(reason))
+            reason = ex.Message;
+        reason = reason.Trim().ReplaceLineEndings(" ");
+        if (reason.Length > 200)
+            reason = reason[..200] + "…";
+        AnsiConsole.MarkupLine(
+            $"\n[yellow]The model refused image input ({reason.EscapeMarkup()}); " +
+            "retrying without images. Images stay in the conversation for a model that can see them. " +
+            "A llama.cpp server needs the model's --mmproj file to accept images.[/]");
     }
 
     private static string ExtractText(OpenAI.Chat.ChatMessageContent content)

@@ -116,6 +116,7 @@ Chats are saved to `~/.sif/conversations/` as you go. If `sif` exits unexpectedl
 | `/model <name>` | Switch to a profile; clears the conversation |
 | `/model list` | List profiles |
 | `/resume [id]` | Resume a saved chat |
+| `/image [path\|clear]` | Attach an image file (or, with no path, the clipboard image) to your next message |
 | `/compact` | Summarize older history now; requires the `context` tool |
 | `/clear` | Clear the conversation and active goal |
 | `/sys <prompt>` | Change the system prompt |

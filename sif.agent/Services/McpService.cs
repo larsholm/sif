@@ -3,6 +3,7 @@ using ModelContextProtocol.Client;
 using ModelContextProtocol.Protocol;
 using OpenAI.Chat;
 using Spectre.Console;
+using sif.agent.Services;
 
 namespace sif.agent;
 
@@ -159,7 +160,7 @@ internal class McpService : IDisposable, IAsyncDisposable
 
     public List<ChatTool> GetTools() => _mcpTools;
 
-    public async Task<string> ExecuteToolAsync(string toolName, string argumentsJson)
+    public async Task<ToolOutput> ExecuteToolAsync(string toolName, string argumentsJson)
     {
         if (!_toolToClientMap.TryGetValue(toolName, out var clientName))
             return $"Error: Tool '{toolName}' not found in any MCP server.";
@@ -175,16 +176,36 @@ internal class McpService : IDisposable, IAsyncDisposable
                 var arguments = JsonSerializer.Deserialize<Dictionary<string, object?>>(argumentsJson);
                 var result = await client.CallToolAsync(toolName, arguments, cancellationToken: cts.Token);
 
-                // MCP results can have multiple content items (text, image, etc.)
-                var textResults = result.Content
-                    .OfType<TextContentBlock>()
-                    .Select(c => c.Text);
+                // MCP results can have multiple content items (text, image, etc.).
+                // Images go to the model in a following message; other kinds are dropped.
+                var parts = new List<string>();
+                var images = new List<ChatImage>();
+                foreach (var block in result.Content)
+                {
+                    if (block is TextContentBlock textBlock)
+                    {
+                        parts.Add(textBlock.Text);
+                    }
+                    else if (block is ImageContentBlock imageBlock)
+                    {
+                        var image = ImageFiles.FromBytes(imageBlock.DecodedData.Span, $"{toolName} result", out var error);
+                        if (image is null)
+                        {
+                            parts.Add($"[image ({imageBlock.MimeType}) not shown: {error}]");
+                        }
+                        else
+                        {
+                            images.Add(image);
+                            parts.Add($"[image {images.Count}: {image.MediaType}, {image.Width}×{image.Height}; it follows in the next message]");
+                        }
+                    }
+                }
 
-                var text = string.Join("\n", textResults);
+                var text = string.Join("\n", parts);
                 if (attempt > 1)
-                    return $"(MCP tool '{toolName}' succeeded after {attempt} attempts.)\n{text}";
+                    text = $"(MCP tool '{toolName}' succeeded after {attempt} attempts.)\n{text}";
 
-                return text;
+                return new ToolOutput(text, images);
             }
             catch (OperationCanceledException ex)
             {

@@ -298,7 +298,7 @@ Conversation:
                               $"\n... ({content.Length - limit:N0} more chars stored as {entry.Id}; use ctx_read with that id for the full text)";
                 }
 
-                newHistory.Add(new ChatMessage(msg.Role, content));
+                newHistory.Add(new ChatMessage(msg.Role, content, images: msg.Images));
             }
 
             history.Clear();

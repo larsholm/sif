@@ -19,7 +19,14 @@ internal static class ToolRegistry
 
     public static List<OpenAI.Chat.ChatTool> GetTools(string[] enabled) => ToolSchemas.GetTools(enabled);
 
-    public static async Task<string> ExecuteAsync(string toolName, string argumentsJson, CancellationToken cancellationToken = default)
+    public static async Task<string> ExecuteAsync(string toolName, string argumentsJson, CancellationToken cancellationToken = default) =>
+        (await ExecuteWithImagesAsync(toolName, argumentsJson, cancellationToken)).Text;
+
+    /// <summary>
+    /// Runs a tool and returns its text together with any images it produced,
+    /// such as an image file returned by read.
+    /// </summary>
+    public static async Task<ToolOutput> ExecuteWithImagesAsync(string toolName, string argumentsJson, CancellationToken cancellationToken = default)
     {
         if (!JsonArgs.TryParseObject(argumentsJson, out var argsDoc, out var argsError))
             return $"Error: Tool '{toolName}' expected JSON object arguments. {argsError}";
@@ -30,8 +37,8 @@ internal static class ToolRegistry
 
             return toolName switch
             {
-                "bash" => await RunBashAsync(root, cancellationToken),
                 "read" => RunRead(root),
+                "bash" => await RunBashAsync(root, cancellationToken),
                 "edit" => RunEdit(root),
                 "write" => RunWrite(root),
                 "sleep" => await RunSleepAsync(root, cancellationToken),
@@ -509,7 +516,7 @@ internal static class ToolRegistry
         return bashScriptPath;
     }
 
-    private static string RunRead(JsonElement root)
+    private static ToolOutput RunRead(JsonElement root)
     {
         var path = ResolvePath(JsonArgs.String(root, "", "path", "file", "filePath", "file_path", "filename"));
         var skiplines = Math.Max(0, JsonArgs.Int(root, 0, "skiplines", "skipLines", "skip_lines", "skip", "offset"));
@@ -527,6 +534,9 @@ internal static class ToolRegistry
 
         if (!File.Exists(path))
             return $"Error: File not found: {path}";
+
+        if (ImageFiles.HasImageSignature(path) && ReadImage(path) is { } image)
+            return image;
 
         if (LooksBinary(path))
         {
@@ -556,6 +566,29 @@ internal static class ToolRegistry
         return remaining > 0
             ? text + $"\n... ({remaining} more lines; pass skiplines={skiplines + taken.Count} to continue)"
             : text;
+    }
+
+    /// <summary>
+    /// Returns an image file as an image for the model to view, or null to
+    /// report the file as binary when it is not a complete supported image.
+    /// </summary>
+    private static ToolOutput? ReadImage(string path)
+    {
+        var ext = Path.GetExtension(path);
+        var kind = ext.Length > 0 ? ext.ToLowerInvariant() : "no extension";
+        var image = ImageFiles.TryLoad(path, out var error);
+        if (image is null)
+        {
+            var size = new FileInfo(path).Length;
+            if (size <= ImageFiles.MaxImageBytes)
+                return null;
+            return new ToolOutput($"Image file ({kind}, {ImageFiles.FormatSize(size)}): {error}");
+        }
+
+        return new ToolOutput(
+            $"Image file ({kind}, {image.Width}×{image.Height}, {ImageFiles.FormatSize(image.ByteCount)}). " +
+            "The image itself follows in the next message.",
+            [image]);
     }
 
     /// <summary>
