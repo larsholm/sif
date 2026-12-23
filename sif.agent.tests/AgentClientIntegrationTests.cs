@@ -1162,6 +1162,105 @@ public sealed class AgentClientIntegrationTests
         Assert.Single(history);
     }
 
+    private const string ImageProcessingFailure =
+        """{"error":{"code":500,"message":"failed to process mtmd chunk","type":"server_error"}}""";
+
+    [Fact]
+    public async Task ChatWithToolsRetriesLlamaServerImageProcessingFailure()
+    {
+        // llama-server reports this inside the stream; it can succeed on the identical request.
+        await using var server = new ChatCompletionStub();
+        server.EnqueueStream(ImageProcessingFailure);
+        server.EnqueueStream(
+            ChatStreamChunk("""{"content":"recovered response"}"""),
+            ChatStreamChunk("{}", "stop"));
+
+        var client = new AgentClient(TestConfig(server.BaseUrl, ConfiguredDefaultModel()));
+        var history = new List<ChatMessage> { new("user", "continue") };
+
+        var (response, _) = await WithTimeout(client.ChatWithToolsAsync(history, streaming: true));
+
+        Assert.Equal("recovered response", response);
+        Assert.Equal(2, server.Requests.Count);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ChatWithToolsRebuildsRequestFromHistoryWhenImageProcessingKeepsFailing(bool keepsFailing)
+    {
+        var dir = CreateTempDirectory();
+        var file = Path.Combine(dir, "progress.txt");
+        await File.WriteAllTextAsync(file, "completed tool work");
+
+        await using var server = new ChatCompletionStub();
+        var toolDelta = JsonSerializer.Serialize(new
+        {
+            tool_calls = new[] { new
+            {
+                index = 0, id = "call_read", type = "function",
+                function = new { name = "read", arguments = JsonSerializer.Serialize(new { path = file }) }
+            } }
+        });
+        server.EnqueueStream(ChatStreamChunk(toolDelta), ChatStreamChunk("{}", "tool_calls"));
+        // The first request and both transient retries fail identically.
+        for (var attempt = 0; attempt < 3; attempt++)
+            server.EnqueueStream(ImageProcessingFailure);
+        if (keepsFailing)
+        {
+            for (var attempt = 0; attempt < 3; attempt++)
+                server.EnqueueStream(ImageProcessingFailure);
+        }
+        else
+        {
+            server.EnqueueStream(ChatStreamChunk("""{"content":"finished after rebuild"}"""),
+                ChatStreamChunk("{}", "stop"));
+        }
+
+        var client = new AgentClient(TestConfig(server.BaseUrl, ConfiguredDefaultModel()), ["read"]);
+        var history = new List<ChatMessage> { new("user", "read the file and finish") };
+
+        if (keepsFailing)
+        {
+            // Only one rebuild: then the error reaches the user.
+            // Two rounds of transient retries wait 1 + 2 seconds each.
+            await Assert.ThrowsAsync<ProviderStreamException>(
+                () => WithTimeout(client.ChatWithToolsAsync(history, streaming: true), seconds: 15));
+            Assert.Equal(7, server.Requests.Count);
+            return;
+        }
+
+        var (response, _) = await WithTimeout(client.ChatWithToolsAsync(history, streaming: true));
+
+        Assert.Equal("finished after rebuild", response);
+        Assert.Equal(5, server.Requests.Count);
+        Assert.Equal(server.Requests[1].Json.RootElement.GetProperty("messages").GetRawText(),
+            server.Requests[3].Json.RootElement.GetProperty("messages").GetRawText());
+
+        // The rebuilt request carries the tool call as history text, not as tool messages.
+        var rebuilt = server.Requests[4].Json.RootElement.GetProperty("messages").EnumerateArray().ToList();
+        Assert.DoesNotContain(rebuilt, message => message.GetProperty("role").GetString() == "tool");
+        Assert.Contains(rebuilt, message =>
+            MessageText(message).Contains("Tool call from prior turn: read") &&
+            MessageText(message).Contains("completed tool work"));
+    }
+
+    [Fact]
+    public async Task ChatWithToolsDoesNotRebuildForImageProcessingFailureBeforeAnyToolCall()
+    {
+        // With no tool calls yet, a rebuilt request would be identical to the failed one.
+        await using var server = new ChatCompletionStub();
+        for (var attempt = 0; attempt < 3; attempt++)
+            server.EnqueueStream(ImageProcessingFailure);
+
+        var client = new AgentClient(TestConfig(server.BaseUrl, ConfiguredDefaultModel()));
+        var history = new List<ChatMessage> { new("user", "continue") };
+
+        await Assert.ThrowsAsync<ProviderStreamException>(
+            () => WithTimeout(client.ChatWithToolsAsync(history, streaming: true)));
+        Assert.Equal(3, server.Requests.Count);
+    }
+
     [Fact]
     public async Task ChatWithToolsStopsAfterBoundedStreamRetriesAndRetainsFinalError()
     {
@@ -1330,9 +1429,9 @@ public sealed class AgentClientIntegrationTests
             : config.Model;
     }
 
-    private static async Task<T> WithTimeout<T>(Task<T> task)
+    private static async Task<T> WithTimeout<T>(Task<T> task, int seconds = 5)
     {
-        var completed = await Task.WhenAny(task, Task.Delay(TimeSpan.FromSeconds(5)));
+        var completed = await Task.WhenAny(task, Task.Delay(TimeSpan.FromSeconds(seconds)));
         if (completed != task)
             throw new TimeoutException("Agent client call did not complete.");
 

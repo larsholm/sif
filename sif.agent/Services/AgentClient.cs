@@ -423,10 +423,11 @@ internal class AgentClient
         var malformedToolCallRetries = 0;
         var emptyResponseRetries = 0;
         var contextOverflowRetries = 0;
+        var imageProcessingRebuilds = 0;
         var toolLoopDetector = new ToolLoopDetector();
         var toolLoopNudged = false;
 
-        void RebuildRequestFromCompactedHistory()
+        void RebuildRequestFromHistory()
         {
             messages = ToRequestMessages(history);
             requestMessages = history.Select(ToRequestSnapshotMessage).ToList();
@@ -448,7 +449,7 @@ internal class AgentClient
                 // first request in this turn. Compact at every request boundary,
                 // then rebuild the provider messages from the compacted history.
                 if (maybeCompact is not null && await maybeCompact(false, cancellationToken))
-                    RebuildRequestFromCompactedHistory();
+                    RebuildRequestFromHistory();
 
                 AnsiConsole.Write(new Markup("[dim]Thinking...[/]"));
                 var opts = new OpenAI.Chat.ChatCompletionOptions();
@@ -473,6 +474,19 @@ internal class AgentClient
                     AnsiConsole.MarkupLine("\n[yellow]Provider rejected a malformed tool call; retrying once with stricter tool-call instructions.[/]");
                     messages.Add(OpenAI.Chat.ChatMessage.CreateSystemMessage(ToolParseRetryInstruction));
                     requestMessages.Add(new ModelRequestMessage("system", ToolParseRetryInstruction));
+                    continue;
+                }
+                catch (ClientResultException ex) when (
+                    imageProcessingRebuilds == 0 &&
+                    toolCallCount > 0 &&
+                    ChatResponseParsing.IsImageProcessingFailure(ex))
+                {
+                    // The identical request has already been retried. Sending this
+                    // turn's tool calls as history text, as a new turn would, changes
+                    // the prompt, which gets llama-server past the failure.
+                    imageProcessingRebuilds++;
+                    AnsiConsole.MarkupLine("\n[yellow]The model server failed to process an image; retrying once with the request rebuilt from history.[/]");
+                    RebuildRequestFromHistory();
                     continue;
                 }
                 finally
@@ -524,7 +538,7 @@ internal class AgentClient
                         AnsiConsole.MarkupLine($"\n[yellow]The context window is full ({inputAndOutputTokens:N0} tokens); compacting history and retrying.[/]");
                         if (await maybeCompact(true, cancellationToken))
                         {
-                            RebuildRequestFromCompactedHistory();
+                            RebuildRequestFromHistory();
                             continue;
                         }
                     }
