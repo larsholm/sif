@@ -59,7 +59,8 @@ internal sealed class ConversationStore
             message.Role,
             message.Content,
             message.ToolCallId,
-            message.Images.Count > 0 ? message.Images : null)).ToList();
+            message.Images.Count > 0 ? message.Images : null,
+            message.ToolCalls.Count > 0 ? message.ToolCalls : null)).ToList();
         var firstUserMessage = messages.FirstOrDefault(message =>
             message.Role.Equals("user", StringComparison.OrdinalIgnoreCase) &&
             !string.IsNullOrWhiteSpace(message.Content));
@@ -175,7 +176,7 @@ internal sealed class ConversationStore
                 return false;
             }
 
-            history = saved.Select(message => new ChatMessage(message.Role, message.Content, message.ToolCallId, message.Images)).ToList();
+            history = saved.Select(message => new ChatMessage(message.Role, message.Content, message.ToolCallId, message.Images, message.ToolCalls)).ToList();
             if (!string.IsNullOrWhiteSpace(session.ContextSessionId))
                 ContextStore.UseSession(session.ContextSessionId);
             store = new ConversationStore(rootPath, session with { Status = ActiveStatus, Title = session.DisplayTitle });
@@ -328,4 +329,5 @@ internal sealed record StoredChatMessage(
     string Role,
     string Content,
     string? ToolCallId,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] IReadOnlyList<ChatImage>? Images = null);
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] IReadOnlyList<ChatImage>? Images = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] IReadOnlyList<ModelRequestToolCall>? ToolCalls = null);

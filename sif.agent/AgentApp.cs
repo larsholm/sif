@@ -552,8 +552,7 @@ internal class AgentApp
             {
                 var usedTools = history
                     .Skip(turnHistoryStart)
-                    .Any(message => message.Role == "assistant" &&
-                        message.Content.StartsWith("Tool call from prior turn:", StringComparison.Ordinal));
+                    .Any(message => message.Role == "tool");
 
                 try
                 {
@@ -1324,7 +1323,7 @@ internal class AgentApp
     {
         static string Format(int? value) => value?.ToString("N0") ?? "unknown";
 
-        var historyChars = history.Sum(m => m.Content.Length);
+        var historyChars = history.Sum(m => m.TextLength);
         var thresholdSource = config.CompactionThresholdConfigured ? "configured" : "auto";
         var charsPerToken = client.ObservedCharactersPerToken?.ToString("0.00") ?? "unknown";
         return $"during conversation; profile={config.CurrentProfile ?? "none"}; model={config.Model}; base_url={config.BaseUrl}; " +

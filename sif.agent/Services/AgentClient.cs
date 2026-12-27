@@ -196,7 +196,7 @@ internal class AgentClient
         IReadOnlyList<ChatMessage> history,
         int? contextLength)
     {
-        var messages = history.Select(ToRequestSnapshotMessage).ToArray();
+        var messages = ToRequestSnapshotMessages(history).ToArray();
         var tools = GetCurrentTools()
             .Select(tool => new ModelRequestTool(
                 tool.FunctionName,
@@ -411,31 +411,32 @@ internal class AgentClient
         bool streaming = false,
         HistoryCompaction? maybeCompact = null)
     {
+        var toolCallsAsText = false;
         var messages = ToRequestMessages(history);
-        var requestMessages = history.Select(ToRequestSnapshotMessage).ToList();
+        var requestMessages = ToRequestSnapshotMessages(history);
         int totalTokens = 0;
         int totalOutputTokens = 0;
         var totalTime = TimeSpan.Zero;
         var toolTime = TimeSpan.Zero;
+        var compactionStats = new CompactionStats();
         int modelCalls = 0;
         int toolCallCount = 0;
         var turnSw = System.Diagnostics.Stopwatch.StartNew();
         var malformedToolCallRetries = 0;
         var emptyResponseRetries = 0;
         var contextOverflowRetries = 0;
-        var imageProcessingRebuilds = 0;
         var toolLoopDetector = new ToolLoopDetector();
         var toolLoopNudged = false;
 
         void RebuildRequestFromHistory()
         {
-            messages = ToRequestMessages(history);
-            requestMessages = history.Select(ToRequestSnapshotMessage).ToList();
+            messages = ToRequestMessages(history, toolCallsAsText: toolCallsAsText);
+            requestMessages = ToRequestSnapshotMessages(history, toolCallsAsText);
 
-            // History persists this turn's tool calls as assistant text, so a
-            // request rebuilt mid-task ends on an assistant message. Models then
-            // tend to treat the task as done, and some servers reject a trailing
-            // assistant message as an unsupported prefill.
+            // A request rebuilt mid-task ends on a tool result, or on assistant
+            // text when the tool calls are sent as text. After a compaction models
+            // then tend to treat the task as done, and some servers reject a
+            // trailing assistant message as an unsupported prefill.
             if (history.LastOrDefault(m => m.Role != "system") is { Role: not "user" })
             {
                 messages.Add(OpenAI.Chat.ChatMessage.CreateUserMessage(CompactionContinueInstruction));
@@ -448,7 +449,8 @@ internal class AgentClient
                 // A tool result can make the next request much larger than the
                 // first request in this turn. Compact at every request boundary,
                 // then rebuild the provider messages from the compacted history.
-                if (maybeCompact is not null && await maybeCompact(false, cancellationToken))
+                if (maybeCompact is not null &&
+                    await compactionStats.TrackAsync(maybeCompact, force: false, () => EstimateHistoryTokens(history), cancellationToken))
                     RebuildRequestFromHistory();
 
                 AnsiConsole.Write(new Markup("[dim]Thinking...[/]"));
@@ -477,14 +479,14 @@ internal class AgentClient
                     continue;
                 }
                 catch (ClientResultException ex) when (
-                    imageProcessingRebuilds == 0 &&
-                    toolCallCount > 0 &&
+                    !toolCallsAsText &&
+                    history.Any(message => message.Role == "tool") &&
                     ChatResponseParsing.IsImageProcessingFailure(ex))
                 {
-                    // The identical request has already been retried. Sending this
-                    // turn's tool calls as history text, as a new turn would, changes
-                    // the prompt, which gets llama-server past the failure.
-                    imageProcessingRebuilds++;
+                    // The identical request has already been retried. Sending the
+                    // tool calls as text for the rest of this turn changes the
+                    // prompt, which gets llama-server past the failure.
+                    toolCallsAsText = true;
                     AnsiConsole.MarkupLine("\n[yellow]The model server failed to process an image; retrying once with the request rebuilt from history.[/]");
                     RebuildRequestFromHistory();
                     continue;
@@ -536,7 +538,7 @@ internal class AgentClient
                     {
                         contextOverflowRetries++;
                         AnsiConsole.MarkupLine($"\n[yellow]The context window is full ({inputAndOutputTokens:N0} tokens); compacting history and retrying.[/]");
-                        if (await maybeCompact(true, cancellationToken))
+                        if (await compactionStats.TrackAsync(maybeCompact, force: true, () => EstimateHistoryTokens(history), cancellationToken))
                         {
                             RebuildRequestFromHistory();
                             continue;
@@ -571,13 +573,14 @@ internal class AgentClient
                         .Select(NormalizeToolCall)
                         .ToList();
                     messages.Add(OpenAI.Chat.ChatMessage.CreateAssistantMessage(toolCalls.Select(call => call.ToolCall)));
-                    requestMessages.Add(new ModelRequestMessage(
+                    var callMessage = new ChatMessage(
                         "assistant",
                         "",
                         toolCalls: toolCalls.Select(call => new ModelRequestToolCall(
                             call.ToolCall.Id,
                             call.ToolCall.FunctionName,
-                            call.ArgumentsJson)).ToArray()));
+                            call.ArgumentsJson)).ToArray());
+                    requestMessages.Add(ToRequestSnapshotMessage(callMessage));
 
                     ToolLoop? detectedToolLoop = null;
                     var toolImages = new List<ChatImage>();
@@ -678,11 +681,11 @@ internal class AgentClient
                         messages.Add(OpenAI.Chat.ChatMessage.CreateToolMessage(toolCall.Id, toolResult));
                         requestMessages.Add(new ModelRequestMessage("tool", toolResult, toolCall.Id));
 
-                        // Persist prior tool context as normal assistant text. OpenAI tool
-                        // messages are only valid immediately after their matching assistant
-                        // tool call inside the same request.
-                        var toolCallContent = $"Tool call from prior turn: {toolName} with arguments: {argsJson}\nResult:\n{toolResult}";
-                        history.Add(new ChatMessage("assistant", toolCallContent));
+                        // Persist the calls with their first result, so cancelling
+                        // before any tool finishes leaves nothing behind.
+                        if (toolIndex == 0)
+                            history.Add(callMessage);
+                        history.Add(new ChatMessage("tool", toolResult, toolCall.Id));
                         onHistoryChanged?.Invoke();
                     }
 
@@ -749,6 +752,7 @@ internal class AgentClient
                 {
                     AnsiConsole.MarkupLine($"[dim]📊 {totalTokens:N0} total tokens[/]");
                 }
+                DisplayCompactionStats(compactionStats);
                 
                 history.Add(new ChatMessage("assistant", cleanContent));
                 onHistoryChanged?.Invoke();
@@ -758,7 +762,13 @@ internal class AgentClient
             }
     }
 
-    private static string FormatDuration(TimeSpan elapsed)
+    private static void DisplayCompactionStats(CompactionStats stats)
+    {
+        if (stats.Format() is { } line)
+            AnsiConsole.MarkupLine($"[dim]♻ {line}[/]");
+    }
+
+    internal static string FormatDuration(TimeSpan elapsed)
     {
         if (elapsed == TimeSpan.Zero)
             return "0ms";
@@ -781,10 +791,11 @@ internal class AgentClient
         if (maybeCompact is not null)
             _ = await maybeCompact(false, cancellationToken);
 
-        var messages = ToRequestMessages(history);
+        // Some providers reject tool messages in a request that offers no tools.
+        var messages = ToRequestMessages(history, toolCallsAsText: true);
         var opts = new OpenAI.Chat.ChatCompletionOptions();
         ApplyThinkingOptions(opts);
-        CaptureRequest(history.Select(ToRequestSnapshotMessage), opts.Tools, streaming: false);
+        CaptureRequest(ToRequestSnapshotMessages(history, toolCallsAsText: true), opts.Tools, streaming: false);
         var result = await CompleteChatWithRecoveryAsync(messages, opts, cancellationToken);
 
         if (!ChatResponseParsing.HasChoices(result))
@@ -1018,13 +1029,15 @@ internal class AgentClient
         CancellationToken cancellationToken,
         HistoryCompaction? maybeCompact)
     {
+        var compactionStats = new CompactionStats();
         if (maybeCompact is not null)
-            _ = await maybeCompact(false, cancellationToken);
+            _ = await compactionStats.TrackAsync(maybeCompact, force: false, () => EstimateHistoryTokens(history), cancellationToken);
 
-        var messages = ToRequestMessages(history);
+        // Some providers reject tool messages in a request that offers no tools.
+        var messages = ToRequestMessages(history, toolCallsAsText: true);
         var opts = new OpenAI.Chat.ChatCompletionOptions();
         ApplyThinkingOptions(opts);
-        CaptureRequest(history.Select(ToRequestSnapshotMessage), opts.Tools, streaming: true);
+        CaptureRequest(ToRequestSnapshotMessages(history, toolCallsAsText: true), opts.Tools, streaming: true);
         var stream = _chatClient.CompleteChatStreamingAsync(messages, opts, cancellationToken);
 
         var sb = new StringBuilder();
@@ -1123,6 +1136,7 @@ internal class AgentClient
         {
             AnsiConsole.MarkupLine($"[dim]📊 {totalTokens:N0} total tokens[/]");
         }
+        DisplayCompactionStats(compactionStats);
 
         return (sb.ToString(), totalTokens);
     }
@@ -1311,14 +1325,17 @@ internal class AgentClient
             toolSnapshot);
     }
 
+    private static List<ModelRequestMessage> ToRequestSnapshotMessages(IReadOnlyList<ChatMessage> history, bool toolCallsAsText = false) =>
+        ToolCallHistory.ForRequest(history, toolCallsAsText).Select(ToRequestSnapshotMessage).ToList();
+
     private static ModelRequestMessage ToRequestSnapshotMessage(ChatMessage message)
     {
         var content = message.ContentWithImageNotes();
         return message.Role switch
         {
             "system" => new ModelRequestMessage("system", content),
-            "assistant" => new ModelRequestMessage("assistant", content),
-            "tool" => new ModelRequestMessage("assistant", $"Prior tool result:\n{content}"),
+            "assistant" => new ModelRequestMessage("assistant", content, toolCalls: message.ToolCalls),
+            "tool" => new ModelRequestMessage("tool", content, message.ToolCallId),
             _ => new ModelRequestMessage("user", content) { ImageCount = message.Images.Count },
         };
     }
@@ -1334,11 +1351,12 @@ internal class AgentClient
     /// Builds the provider messages for a history. Only the most recent images are
     /// sent, and none once the provider has refused image input for this model.
     /// </summary>
-    private List<OpenAI.Chat.ChatMessage> ToRequestMessages(IReadOnlyList<ChatMessage> history) =>
-        ToRequestMessages(history, imagesAllowed: !_imageInputRejected);
+    private List<OpenAI.Chat.ChatMessage> ToRequestMessages(IReadOnlyList<ChatMessage> history, bool toolCallsAsText = false) =>
+        ToRequestMessages(history, imagesAllowed: !_imageInputRejected, toolCallsAsText);
 
-    internal static List<OpenAI.Chat.ChatMessage> ToRequestMessages(IReadOnlyList<ChatMessage> history, bool imagesAllowed)
+    internal static List<OpenAI.Chat.ChatMessage> ToRequestMessages(IReadOnlyList<ChatMessage> history, bool imagesAllowed, bool toolCallsAsText = false)
     {
+        history = ToolCallHistory.ForRequest(history, toolCallsAsText);
         var imageBudget = imagesAllowed ? MaxImagesPerRequest : 0;
         var includeImages = new bool[history.Count];
         for (var i = history.Count - 1; i >= 0 && imageBudget > 0; i--)
@@ -1357,12 +1375,22 @@ internal class AgentClient
         return msg.Role switch
         {
             "system" => OpenAI.Chat.ChatMessage.CreateSystemMessage(msg.Content),
+            "assistant" when msg.ToolCalls.Count > 0 => CreateToolCallMessage(msg),
             "assistant" => OpenAI.Chat.ChatMessage.CreateAssistantMessage(msg.Content),
-            "tool" => OpenAI.Chat.ChatMessage.CreateAssistantMessage($"Prior tool result:\n{msg.Content}"),
+            "tool" => OpenAI.Chat.ChatMessage.CreateToolMessage(msg.ToolCallId, msg.Content),
             _ when msg.Images.Count == 0 => OpenAI.Chat.ChatMessage.CreateUserMessage(msg.Content),
             _ when !includeImages => OpenAI.Chat.ChatMessage.CreateUserMessage(msg.ContentWithImageNotes("image not sent")),
             _ => CreateUserMessageWithImages(msg),
         };
+    }
+
+    private static OpenAI.Chat.ChatMessage CreateToolCallMessage(ChatMessage msg)
+    {
+        var message = OpenAI.Chat.ChatMessage.CreateAssistantMessage(msg.ToolCalls.Select(call =>
+            OpenAI.Chat.ChatToolCall.CreateFunctionToolCall(call.Id, call.Name, BinaryData.FromString(call.Arguments))));
+        if (msg.Content.Length > 0)
+            message.Content.Add(OpenAI.Chat.ChatMessageContentPart.CreateTextPart(msg.Content));
+        return message;
     }
 
     private static OpenAI.Chat.ChatMessage CreateUserMessageWithImages(ChatMessage msg)

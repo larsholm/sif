@@ -1,4 +1,4 @@
-version=2.5
+version=2.6
 
 # This file caches language service data to improve the performance of C# Dev Kit.
 # It is not intended for manual editing. It can safely be deleted and will be
@@ -27,6 +27,8 @@ Optimize=false
 OutputType=Exe
 ProjectAssetsFile=<PATH>obj/project.assets.json
 RootNamespace=sif.agent.tests
+RunArguments=exec "bin%2FDebug%2Fnet10.0%2Fsif.agent.tests.dll"
+RunCommand=dotnet
 TargetFramework=net10.0
 TargetFrameworkIdentifier=.NETCoreApp
 TargetFrameworkVersion=v10.0
@@ -71,6 +73,7 @@ AssemblyInfo.cs
 BracketedPasteBufferTests.cs
 ChatInputReaderTests.cs
 ChatResponseParsingThinkingTests.cs
+CompactionStatsTests.cs
 ConversationTitleTests.cs
 DefaultProfileLiveIntegrationTests.cs
 FileAccessPolicyTests.cs
@@ -78,6 +81,7 @@ GeneralBehaviorTests.cs
 GoalEvaluatorTests.cs
 HistoryCompactorTests.cs
 HostCapabilitiesTests.cs
+ImageSupportTests.cs
 ModelCatalogTests.cs
 ReadToolTests.cs
 ShellCommandPolicyTests.cs
@@ -86,6 +90,7 @@ StreamingLoopDetectorTests.cs
 TerminalInputClassifierTests.cs
 TerminalInputLayoutTests.cs
 ThinkingTagStreamParserTests.cs
+ToolCallHistoryTests.cs
 ToolLoopDetectorTests.cs
 ToolRegistryArgumentTests.cs
 UpdateCheckerTests.cs

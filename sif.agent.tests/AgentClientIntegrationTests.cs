@@ -396,10 +396,11 @@ public sealed class AgentClientIntegrationTests
             message.GetProperty("role").GetString() == "user" &&
             MessageText(message) == "User steering comment: also check whether the note is empty");
 
-        Assert.Contains(history, message =>
-            message.Role == "assistant" &&
-            message.Content.Contains("Tool call from prior turn: read", StringComparison.Ordinal) &&
-            message.Content.Contains("tool result text", StringComparison.Ordinal));
+        Assert.Equal(["user", "assistant", "tool", "user", "assistant"], history.Select(message => message.Role));
+        var call = Assert.Single(history[1].ToolCalls);
+        Assert.Equal(("call_read_1", "read"), (call.Id, call.Name));
+        Assert.Equal("call_read_1", history[2].ToolCallId);
+        Assert.Contains("tool result text", history[2].Content, StringComparison.Ordinal);
         Assert.Contains(history, message =>
             message.Role == "user" &&
             message.Content == "User steering comment: also check whether the note is empty");
@@ -932,7 +933,7 @@ public sealed class AgentClientIntegrationTests
     }
 
     [Fact]
-    public async Task ChatWithToolsSendsPriorToolHistoryAsAssistantText()
+    public async Task ChatWithToolsSendsToolResultWithoutCallAsAssistantText()
     {
         await using var server = new ChatCompletionStub();
         server.Enqueue(ChatResponse("""{"role":"assistant","content":"ok"}"""));
@@ -1073,7 +1074,7 @@ public sealed class AgentClientIntegrationTests
         Assert.Equal("task completed after recovery", response);
         Assert.Equal(6, server.Requests.Count);
         Assert.Contains(history, message =>
-            message.Role == "assistant" &&
+            message.Role == "tool" &&
             message.Content.Contains("completed tool work", StringComparison.Ordinal));
         Assert.Equal("task completed after recovery", history[^1].Content);
 
@@ -1316,7 +1317,8 @@ public sealed class AgentClientIntegrationTests
         Assert.Contains(retryMessages.EnumerateArray(), message =>
             message.GetProperty("role").GetString() == "tool" &&
             MessageText(message).Contains("completed tool work"));
-        Assert.Single(history, message => message.Content.Contains("Tool call from prior turn: read"));
+        Assert.Single(history, message => message.ToolCalls.Any(call => call.Name == "read"));
+        Assert.Single(history, message => message.Role == "tool");
     }
 
     [Fact]
