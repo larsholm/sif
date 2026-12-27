@@ -873,6 +873,8 @@ internal class AgentClient
             {
                 var content = new StringBuilder();
                 var reasoningLoopDetector = new StreamingLoopDetector();
+                var contentLoopDetector = StreamingLoopDetector.ForOutput();
+                using var progress = new StreamingProgress(AnsiConsole.Console, cancellationToken);
                 var taggedContent = new ThinkingTagStreamParser();
                 var toolCalls = new Dictionary<int, StreamingToolCallBuilder>();
                 var totalTokens = 0;
@@ -890,12 +892,18 @@ internal class AgentClient
                         ThrowIfReasoningLoops(reasoningLoopDetector, reasoningDelta);
                         if (_thinkingEnabled)
                         {
+                            progress.CountVisible(reasoningDelta);
+                            progress.BeforeVisibleOutput(leavesLineOpen: true);
                             if (!showedReasoning)
                             {
                                 AnsiConsole.MarkupLine("\n[dim]Thinking:[/]");
                                 showedReasoning = true;
                             }
                             AnsiConsole.Markup("[dim]" + reasoningDelta.EscapeMarkup() + "[/]");
+                        }
+                        else
+                        {
+                            progress.CountHidden(reasoningDelta, "Thinking");
                         }
                     }
 
@@ -905,6 +913,9 @@ internal class AgentClient
                     {
                         if (segment.IsReasoning)
                             ThrowIfReasoningLoops(reasoningLoopDetector, segment.Text);
+                        else
+                            ThrowIfOutputLoops(contentLoopDetector, segment.Text, "response text");
+                        progress.CountHidden(segment.Text, segment.IsReasoning ? "Thinking" : "Writing response");
                     }
 
                     var updateFinishReason = ChatResponseParsing.ExtractFinishReasonDelta(update);
@@ -936,9 +947,15 @@ internal class AgentClient
                         {
                             var announcementKey = $"{toolCallUpdate.Index}:{builder.FunctionName}";
                             if (announcedToolCalls.Add(announcementKey))
+                            {
+                                progress.BeforeVisibleOutput(leavesLineOpen: false);
                                 AnsiConsole.MarkupLine($"\n[dim]Tool: {builder.FunctionName.ToString().EscapeMarkup()}[/]");
+                            }
                             builder.Announced = true;
                         }
+
+                        ThrowIfOutputLoops(builder.LoopDetector, argumentsDelta, $"arguments of the {builder.FunctionName} tool call");
+                        progress.CountHidden(argumentsDelta, $"Streaming {builder.FunctionName} call");
                     }
 
                     if (update.Usage is { } usage)
@@ -1046,6 +1063,8 @@ internal class AgentClient
         var displayedSection = StreamDisplaySection.None;
         var taggedContent = new ThinkingTagStreamParser();
         var reasoningLoopDetector = new StreamingLoopDetector();
+        var contentLoopDetector = StreamingLoopDetector.ForOutput();
+        using var progress = new StreamingProgress(AnsiConsole.Console, cancellationToken);
         var finishReason = "";
         var sw = System.Diagnostics.Stopwatch.StartNew();
 
@@ -1057,8 +1076,13 @@ internal class AgentClient
             ThrowIfReasoningLoops(reasoningLoopDetector, text);
 
             if (!_thinkingEnabled)
+            {
+                progress.CountHidden(text, "Thinking");
                 return;
+            }
 
+            progress.CountVisible(text);
+            progress.BeforeVisibleOutput(leavesLineOpen: true);
             if (displayedSection != StreamDisplaySection.Reasoning)
             {
                 AnsiConsole.MarkupLine(displayedSection == StreamDisplaySection.None
@@ -1075,6 +1099,9 @@ internal class AgentClient
             if (text.Length == 0)
                 return;
 
+            ThrowIfOutputLoops(contentLoopDetector, text, "response text");
+            progress.CountVisible(text);
+            progress.BeforeVisibleOutput(leavesLineOpen: true);
             if (displayedSection == StreamDisplaySection.Reasoning)
                 AnsiConsole.MarkupLine("\n\n[green]Answer:[/]");
 
@@ -1160,7 +1187,13 @@ internal class AgentClient
     private static void ThrowIfReasoningLoops(StreamingLoopDetector detector, string text)
     {
         if (detector.Append(text) is { } repetition)
-            throw new ReasoningLoopDetectedException(repetition);
+            throw new GenerationLoopDetectedException(repetition, "reasoning stream");
+    }
+
+    private static void ThrowIfOutputLoops(StreamingLoopDetector detector, string text, string source)
+    {
+        if (detector.Append(text) is { } repetition)
+            throw new GenerationLoopDetectedException(repetition, source);
     }
 
     private enum StreamDisplaySection
@@ -1498,6 +1531,7 @@ internal class AgentClient
         public string Id { get; set; } = "";
         public StringBuilder FunctionName { get; } = new();
         public StringBuilder Arguments { get; } = new();
+        public StreamingLoopDetector LoopDetector { get; } = StreamingLoopDetector.ForOutput();
         public bool Announced { get; set; }
     }
 }

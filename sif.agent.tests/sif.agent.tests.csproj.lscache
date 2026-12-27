@@ -87,6 +87,7 @@ ReadToolTests.cs
 ShellCommandPolicyTests.cs
 SteeringCommentTests.cs
 StreamingLoopDetectorTests.cs
+StreamingProgressTests.cs
 TerminalInputClassifierTests.cs
 TerminalInputLayoutTests.cs
 ThinkingTagStreamParserTests.cs

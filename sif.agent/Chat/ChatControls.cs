@@ -10,6 +10,17 @@ namespace sif.agent;
 /// </summary>
 internal static class ChatControls
 {
+    private static bool _steeringPromptShown;
+
+    /// <summary>
+    /// Held while a steering prompt opens or the live token counter redraws its line,
+    /// so the counter cannot erase a comment that is being typed.
+    /// </summary>
+    internal static object TerminalLineLock { get; } = new();
+
+    /// <summary>True while a steering comment is being typed.</summary>
+    internal static bool IsSteeringPromptShown => Volatile.Read(ref _steeringPromptShown);
+
     internal static async Task<T> RunWithEscapeCancel<T>(Func<CancellationToken, Task<T>> action)
     {
         using var cts = new CancellationTokenSource();
@@ -115,8 +126,19 @@ internal static class ChatControls
 
     private static async Task<string?> WatchChatControlsAsync(CancellationTokenSource cts, SteeringMailbox mailbox)
     {
+        try
+        {
+            return await ReadChatControlsAsync(cts, mailbox);
+        }
+        finally
+        {
+            Volatile.Write(ref _steeringPromptShown, false);
+        }
+    }
+
+    private static async Task<string?> ReadChatControlsAsync(CancellationTokenSource cts, SteeringMailbox mailbox)
+    {
         var input = new StringBuilder();
-        bool promptShown = false;
 
         while (!cts.IsCancellationRequested)
         {
@@ -137,11 +159,11 @@ internal static class ChatControls
                         var submittedInput = input.ToString();
                         if (string.IsNullOrWhiteSpace(submittedInput))
                         {
-                            if (promptShown)
+                            if (IsSteeringPromptShown)
                             {
                                 Console.WriteLine();
                                 input.Clear();
-                                promptShown = false;
+                                Volatile.Write(ref _steeringPromptShown, false);
                             }
 
                             continue;
@@ -155,7 +177,7 @@ internal static class ChatControls
                                 mailbox.Enqueue(comment);
                                 AnsiConsole.MarkupLine("[dim]Steering comment queued for the next tool call.[/]");
                                 input.Clear();
-                                promptShown = false;
+                                Volatile.Write(ref _steeringPromptShown, false);
                                 continue;
                             }
 
@@ -165,7 +187,7 @@ internal static class ChatControls
 
                         AnsiConsole.MarkupLine("[yellow]Enter a steering comment, or Escape to cancel.[/]");
                         input.Clear();
-                        promptShown = false;
+                        Volatile.Write(ref _steeringPromptShown, false);
                         continue;
                     }
 
@@ -181,10 +203,13 @@ internal static class ChatControls
 
                     if (!char.IsControl(key.KeyChar))
                     {
-                        if (!promptShown)
+                        if (!IsSteeringPromptShown)
                         {
-                            AnsiConsole.Write(new Markup("\n[blue]steer>[/] "));
-                            promptShown = true;
+                            lock (TerminalLineLock)
+                            {
+                                Volatile.Write(ref _steeringPromptShown, true);
+                                AnsiConsole.Write(new Markup("\n[blue]steer>[/] "));
+                            }
                         }
 
                         input.Append(key.KeyChar);

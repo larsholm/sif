@@ -224,7 +224,7 @@ public sealed class AgentClientIntegrationTests
         var client = new AgentClient(config);
         var history = new List<ChatMessage> { new("user", "solve it") };
 
-        var exception = await Assert.ThrowsAsync<ReasoningLoopDetectedException>(
+        var exception = await Assert.ThrowsAsync<GenerationLoopDetectedException>(
             () => WithTimeout(client.ChatStreamingAsync(history)));
 
         Assert.Contains("repeating loop", exception.Message, StringComparison.OrdinalIgnoreCase);
@@ -885,11 +885,78 @@ public sealed class AgentClientIntegrationTests
         var client = new AgentClient(config, ["read"]);
         var history = new List<ChatMessage> { new("user", "inspect the project") };
 
-        var exception = await Assert.ThrowsAsync<ReasoningLoopDetectedException>(
+        var exception = await Assert.ThrowsAsync<GenerationLoopDetectedException>(
             () => WithTimeout(client.ChatWithToolsAsync(history, streaming: true)));
 
         Assert.Contains("repeating loop", exception.Message, StringComparison.OrdinalIgnoreCase);
         Assert.DoesNotContain(history, message => message.Role == "assistant");
+        Assert.Single(server.Requests);
+    }
+
+    [Fact]
+    public async Task ChatWithToolsStopsLoopingToolArgumentsWithoutRunningTheTool()
+    {
+        var file = Path.Combine(CreateTempDirectory(), "loop.txt");
+        var line = "the same line is written to the file over and over again\\n";
+        object ToolDelta(string arguments) => new
+        {
+            tool_calls = new[]
+            {
+                new { index = 0, id = "call_write", type = "function", function = new { name = "write", arguments } }
+            }
+        };
+
+        await using var server = new ChatCompletionStub();
+        server.EnqueueStream(
+            ChatStreamChunk(JsonSerializer.Serialize(ToolDelta($"{{\"path\":\"{JsonString(file)}\",\"content\":\""))),
+            ChatStreamChunk(JsonSerializer.Serialize(new
+            {
+                tool_calls = new[]
+                {
+                    new { index = 0, function = new { arguments = string.Concat(Enumerable.Repeat(line, 200)) } }
+                }
+            })),
+            ChatStreamChunk("""{"tool_calls":[{"index":0,"function":{"arguments":"\"}"}}]}"""),
+            ChatStreamChunk("{}", "tool_calls"));
+
+        var client = new AgentClient(TestConfig(server.BaseUrl, ConfiguredDefaultModel()), ["write"]);
+        var history = new List<ChatMessage> { new("user", "write the file") };
+
+        var exception = await Assert.ThrowsAsync<GenerationLoopDetectedException>(
+            () => WithTimeout(client.ChatWithToolsAsync(history, streaming: true)));
+
+        Assert.Contains("arguments of the write tool call", exception.Message, StringComparison.Ordinal);
+        Assert.False(File.Exists(file));
+        Assert.Single(history);
+        Assert.Single(server.Requests);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task StreamingStopsLoopingResponseText(bool withTools)
+    {
+        var sentence = "The change is complete and all of the checks have passed as expected. ";
+
+        await using var server = new ChatCompletionStub();
+        server.EnqueueStream(
+            ChatStreamChunk(JsonSerializer.Serialize(new
+            {
+                role = "assistant",
+                content = string.Concat(Enumerable.Repeat(sentence, 200))
+            })),
+            ChatStreamChunk("{}", "stop"));
+
+        var client = new AgentClient(TestConfig(server.BaseUrl, ConfiguredDefaultModel()), withTools ? ["read"] : null);
+        var history = new List<ChatMessage> { new("user", "summarize") };
+
+        var exception = await Assert.ThrowsAsync<GenerationLoopDetectedException>(
+            () => WithTimeout(withTools
+                ? client.ChatWithToolsAsync(history, streaming: true)
+                : client.ChatStreamingAsync(history)));
+
+        Assert.Contains("response text", exception.Message, StringComparison.Ordinal);
+        Assert.Single(history);
         Assert.Single(server.Requests);
     }
 

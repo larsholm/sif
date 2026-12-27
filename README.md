@@ -13,7 +13,7 @@ sif
 
 ## Highlights
 
-- **Stops models going in circles.** Local models sometimes repeat the same reasoning or rerun the same failing command. `sif` detects both, tells the model to change approach, and stops the turn if the same tool calls keep repeating.
+- **Stops models going in circles.** Local models sometimes repeat the same reasoning, get stuck writing the same text into a file, or rerun the same failing command. `sif` detects all of these, tells the model to change approach, and stops the turn if the same tool calls keep repeating.
 - **Works until the job is done.** `/goal all tests pass` keeps the agent going turn after turn. A separate model request checks the evidence after each turn and decides whether the goal is met.
 - **Fits long sessions into small context windows.** `sif` detects the model's context window where the server reports it and summarizes older history before it fills up. Large tool results are stored on disk, where the model can search them.
 - **Understands C#.** Roslyn tools find symbols and report compiler errors using your real solution and project files.
@@ -253,7 +253,7 @@ Run `sif config` to show your settings and `sif config --set KEY=value` to save 
 | `MODEL_TIMEOUT_SECONDS` | `--timeout` | Model request timeout | SDK default |
 | `THINKING_ENABLED` | `--thinking true\|false` | Enable and show model reasoning | `true` |
 | `COMPACTION_THRESHOLD` | - | Token threshold for compaction; `0` disables it | See [Context and compaction](#context-and-compaction) |
-| `LOOP_DETECTED_MESSAGE` | - | Message sent after a reasoning loop | `You were caught in a loop, please continue` |
+| `LOOP_DETECTED_MESSAGE` | - | Message sent after a loop in the model's output | `You were caught in a loop, please continue` |
 | `AUTO_UPDATE_ENABLED` | - | Offer to update when a chat starts | `false` |
 | `AUTO_UPDATE_SOURCE` | - | NuGet feed or local package folder for updates | nuget.org |
 

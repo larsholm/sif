@@ -524,7 +524,7 @@ internal class AgentApp
                 conversation.Save(history);
                 AnsiConsole.MarkupLine("[dim]Your request and the completed tool results were kept; give new guidance or type 'continue'.[/]\n");
             }
-            catch (ReasoningLoopDetectedException ex)
+            catch (GenerationLoopDetectedException ex)
             {
                 AnsiConsole.MarkupLine($"[yellow]{ex.Message.EscapeMarkup()}[/]");
                 conversation.Save(history);
