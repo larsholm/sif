@@ -80,6 +80,23 @@ internal static class HistoryCompactor
     }
 
     /// <summary>
+    /// How close the history is to automatic compaction, where 1 means that it is due.
+    /// Uses the same limits as <see cref="MaybeCompactAsync"/>. Null if automatic
+    /// compaction is off.
+    /// </summary>
+    internal static double? GetCompactionProgress(IReadOnlyList<ChatMessage> history, AgentClient client, AgentConfig config, bool hasContextTool)
+    {
+        if (config.CompactionThreshold <= 0 || !hasContextTool)
+            return null;
+
+        var progress = (double)client.EstimateHistoryTokens(history) / config.CompactionThreshold;
+        var requestBudget = client.EstimateRequestBudget(history, config.DetectedContextLength);
+        return requestBudget.AvailableInputTokens is { } available
+            ? Math.Max(progress, (double)requestBudget.EstimatedInputTokens / Math.Max(1, available))
+            : progress;
+    }
+
+    /// <summary>
     /// Compact on request, regardless of thresholds and of whether automatic
     /// compaction is disabled. Returns true if compaction was performed.
     /// </summary>
@@ -301,7 +318,8 @@ Conversation:
                         Math.Max(0, limit - content.Length),
                         call => ContextStore.Store($"{call.Name} arguments (compaction)", call.Arguments).Id);
                 }
-                else if (content.Length > limit)
+
+                if (content.Length > limit)
                 {
                     var entry = ContextStore.Store($"{msg.Role} message (compaction)", content);
                     content = content[..limit] +
@@ -313,6 +331,7 @@ Conversation:
 
             history.Clear();
             history.AddRange(newHistory);
+            client.ResetCompactionWarning();
 
             AnsiConsole.MarkupLine(
                 $"[dim]Compaction complete in {AgentClient.FormatDuration(sw.Elapsed)}. Reduced history to {history.Count} messages, " +

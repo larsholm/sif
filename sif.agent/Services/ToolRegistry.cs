@@ -223,7 +223,7 @@ internal static class ToolRegistry
 
     private static async Task<string> RunBashAsync(JsonElement root, CancellationToken cancellationToken)
     {
-        var command = JsonArgs.String(root, "", "command", "cmd", "script", "shell", "input");
+        var command = JsonArgs.String(root, "", ToolArgumentNames.Command);
         if (string.IsNullOrWhiteSpace(command))
             return "Error: command is required.";
 
@@ -231,7 +231,7 @@ internal static class ToolRegistry
         limit = Math.Clamp(limit, 1000, 120000);
 
         // Parse timeout parameter (default 30s, max 600s, min 1s)
-        var timeoutSeconds = JsonArgs.Double(root, 30, "timeout", "timeoutSeconds", "timeout_seconds", "seconds");
+        var timeoutSeconds = JsonArgs.Double(root, 30, ToolArgumentNames.Timeout);
         if (double.IsNaN(timeoutSeconds) || double.IsInfinity(timeoutSeconds))
             return "Error: timeout must be a finite number.";
         if (timeoutSeconds < 1)
@@ -518,9 +518,9 @@ internal static class ToolRegistry
 
     private static ToolOutput RunRead(JsonElement root)
     {
-        var path = ResolvePath(JsonArgs.String(root, "", "path", "file", "filePath", "file_path", "filename"));
-        var skiplines = Math.Max(0, JsonArgs.Int(root, 0, "skiplines", "skipLines", "skip_lines", "skip", "offset"));
-        var limit = JsonArgs.Int(root, 1000, "limit", "lines", "maxLines", "max_lines", "max");
+        var path = ResolvePath(JsonArgs.String(root, "", ToolArgumentNames.Path));
+        var skiplines = Math.Max(0, JsonArgs.Int(root, 0, ToolArgumentNames.SkipLines));
+        var limit = JsonArgs.Int(root, 1000, ToolArgumentNames.LineLimit);
         limit = Math.Clamp(limit, 1, 5000);
 
         if (string.IsNullOrWhiteSpace(path) || path == Environment.CurrentDirectory)
@@ -622,12 +622,12 @@ internal static class ToolRegistry
 
     private static string RunEdit(JsonElement root)
     {
-        var path = ResolvePath(JsonArgs.String(root, "", "path", "file", "filePath", "file_path", "filename"));
+        var path = ResolvePath(JsonArgs.String(root, "", ToolArgumentNames.Path));
 
         // Accept multiple parameter name formats: camelCase or snake_case
-        var oldText = JsonArgs.String(root, "", "oldText", "old_text", "old", "search", "find", "target");
-        var newText = JsonArgs.String(root, "", "newText", "new_text", "new", "replacement", "replace", "with");
-        var replaceAll = JsonArgs.Bool(root, false, "replaceAll", "replace_all");
+        var oldText = JsonArgs.String(root, "", ToolArgumentNames.OldText);
+        var newText = JsonArgs.String(root, "", ToolArgumentNames.NewText);
+        var replaceAll = JsonArgs.Bool(root, false, ToolArgumentNames.ReplaceAll);
 
         // Validate inputs
         if (string.IsNullOrEmpty(path)) return "Error: path is required.";
@@ -774,8 +774,8 @@ internal static class ToolRegistry
 
     private static string RunWrite(JsonElement root)
     {
-        var path = ResolvePath(JsonArgs.String(root, "", "path", "file", "filePath", "file_path", "filename"));
-        var content = JsonArgs.String(root, "", "content", "text", "data", "body", "value");
+        var path = ResolvePath(JsonArgs.String(root, "", ToolArgumentNames.Path));
+        var content = JsonArgs.String(root, "", ToolArgumentNames.Content);
 
         if (string.IsNullOrEmpty(path) || path == Environment.CurrentDirectory)
             return "Error: path is required.";

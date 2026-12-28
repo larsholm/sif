@@ -188,6 +188,7 @@ internal class AgentApp
         var tools = ResolveTools(opts.Tools, config);
         var client = new AgentClient(config, tools, mcpService);
         var skills = SkillStore.Load();
+        SkillStore.AllowReading(skills);
 
         AnsiConsole.MarkupLine(BuildChatHeader(config, modelInfo, tools, mcpService, skills.Count));
         AnsiConsole.MarkupLine("Type [bold]/quit[/] or [bold]/exit[/] to quit, [bold]/clear[/] to reset conversation, [bold]/resume[/] for saved chats, [bold]/context[/] to inspect context, [bold]/help[/] for help.");
@@ -338,7 +339,7 @@ internal class AgentApp
                 else if (trimmed.StartsWith("/sys "))
                 {
                     var newSys = trimmed[5..].Trim();
-                    var effectiveSys = SkillStore.BuildSystemPrompt(newSys, skills);
+                    var effectiveSys = SkillStore.BuildSystemPrompt(newSys, skills, CanRead(tools));
                     var idx = history.FindIndex(m => m.Role == "system");
                     if (idx >= 0) history[idx] = new ChatMessage("system", effectiveSys);
                     else history.Insert(0, new ChatMessage("system", effectiveSys));
@@ -457,7 +458,8 @@ internal class AgentApp
                             conversation.Save(history);
                         },
                         streaming: !opts.NoStream,
-                        maybeCompact: CompactHistoryIfNeeded));
+                        maybeCompact: CompactHistoryIfNeeded,
+                        compactionProgress: () => HistoryCompactor.GetCompactionProgress(history, client, config, HasContextTool(tools))));
                     var (response, tokenCount) = turn.Result;
                     queuedSteeringComments = turn.PendingComments;
                     var ctxEstimate = ContextCommandHandler.EstimateContextSize(client.LastRequestSnapshot);
@@ -1018,49 +1020,47 @@ internal class AgentApp
             ? cliSystemPrompt
             : BuildDefaultSystemPrompt(tools);
 
-        return SkillStore.BuildSystemPrompt(basePrompt, skills);
+        return SkillStore.BuildSystemPrompt(basePrompt, skills, CanRead(tools));
     }
 
-    private static string? BuildDefaultSystemPrompt(string[]? tools)
+    private static bool CanRead(string[]? tools) =>
+        tools is not null && AgentClient.GetInitialTools(tools).Active.Contains("read", StringComparer.OrdinalIgnoreCase);
+
+    internal static string? BuildDefaultSystemPrompt(string[]? tools)
     {
         if (tools is not { Length: > 0 })
             return null;
 
         var hostSummary = HostCapabilities.BuildSummary();
+        var (active, optional) = AgentClient.GetInitialTools(tools);
 
-        // var descriptions = new Dictionary<string, string>
-        // {
-        //     { "bash", "Run an allowed shell command using Bash on Unix-like systems or PowerShell on Windows" },
-        //     { "read", "Read file contents" },
-        //     { "edit", "Replace exact text in a file" },
-        //     { "write", "Create or overwrite a file" },
-        //     { "sleep", "Pause briefly before continuing or retrying" },
-        //     { "serve", "Start a local static HTTP server for a directory" },
-        //     { "roslyn", "Analyze C# code using Roslyn (find symbols, get diagnostics)" },
-        //     { "context", "Store and search large tool results out-of-band" },
-        //     { "ctx", "Store and search large tool results out-of-band" },
-        // };
+        var tips = new List<string>();
+        void AddTip(string tool, string tip)
+        {
+            if (active.Contains(tool, StringComparer.OrdinalIgnoreCase))
+                tips.Add(tip);
+        }
 
-        // var toolList = tools.Select(t => descriptions.TryGetValue(t, out var d) ? d : t)
-        //     .Aggregate((a, b) => $"{a}, {b}");
+        AddTip("bash", "Use 'bash' with commands like " + (OperatingSystem.IsWindows() ? "dir/Select-String/Get-ChildItem" : "ls/grep/find") +
+                       "; do not start long-running servers with it");
+        AddTip("read", "Use 'read' to view file contents");
+        AddTip("edit", "Use 'edit' to modify files");
+        AddTip("write", "Use 'write' to create new files");
+        AddTip("ctx_search", "Use 'ctx_search' to find details when a tool result says large context was stored");
+        AddTip("ctx_read", "Use 'ctx_read' to read stored context by id");
+        if (optional.Length > 0)
+        {
+            tips.Add("These tools are off until you enable them with 'tool_catalog': " +
+                     string.Join(", ", optional.Select(tool => $"'{tool}' ({AgentClient.DescribeTool(tool)})")));
+        }
 
-        return $"You are Sif, a helpful assistant, with access to these tools: {string.Join(", ", tools)}. " +
+        return $"You are Sif, a helpful assistant, with access to these tools: {string.Join(", ", active)}. " +
                $"Current working directory: {Environment.CurrentDirectory}." +
                (hostSummary is null ? "" : $" {hostSummary}") +
                $" {HostCapabilities.BuildShellSummary()}" +
                "\n\nUse tools proactively: " +
-               "\n- Use 'bash' with commands like " + (Environment.OSVersion.Platform == PlatformID.Win32NT ? "dir/Select-String/Get-ChildItem" : "ls/grep/find") +
-               "\n- Use 'read' to view file contents" +
-               "\n- Use 'edit' to modify files" +
-               "\n- Use 'write' to create new files" +
-               "\n- Use 'tool_catalog' to list or enable optional native tools before using less common capabilities" +
-               "\n- Use 'sleep' to pause briefly before continuing or retrying" +
-               "\n- Use 'serve' to start a local static HTTP server; do not start long-running servers with 'bash'" +
-               "\n- Use 'ctx_search' and 'ctx_read' when a tool result says large context was stored" +
-               "\n- Use 'ctx_index' for large pasted text or generated data that should be searchable later" +
-                //"\nNever use JS for greenfield projects." +   
-                "\nAfter using tools, summarize your key findings in your final answer. Important details from tool results and reasoning should be restated in natural language so they persist in the conversation history.";
-               
+               string.Concat(tips.Select(tip => "\n- " + tip)) +
+               "\nAfter using tools, summarize your key findings in your final answer. Important details from tool results and reasoning should be restated in natural language so they persist in the conversation history.";
     }
 
     private async Task<int> RunComplete(string[] args)
@@ -1103,6 +1103,7 @@ internal class AgentApp
         var tools = ResolveTools(opts.Tools, config);
         var client = new AgentClient(config, tools, mcpService);
         var skills = SkillStore.Load();
+        SkillStore.AllowReading(skills);
         var systemPrompt = BuildInitialSystemPrompt(opts.SystemPrompt, tools, skills);
 
         AnsiConsole.MarkupLine($"[dim]Model: {config.Model}[/]");

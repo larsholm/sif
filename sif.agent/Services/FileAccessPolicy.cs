@@ -155,7 +155,7 @@ internal static class FileAccessPolicy
             SessionGrants.Add((resolved, kind));
     }
 
-    private static bool IsGrantedForSession(string resolvedPath, FileAccessKind kind)
+    internal static bool IsGrantedForSession(string resolvedPath, FileAccessKind kind)
     {
         lock (SessionGrantsLock)
         {

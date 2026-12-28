@@ -17,16 +17,16 @@ lastDtbSucceeded
 AssemblyName=sif-agent
 BaseIntermediateOutputPath=obj/
 BaseOutputPath=bin/
-DebugSymbols=true
-EnableHotReloadInRuntimeConfigDevFile=true
+DebugSymbols=false
 HotReloadBrowserToolsEnabled=false
-IntermediateOutputPath=obj/Debug/net10.0/
+IntermediateOutputPath=obj/Release/net10.0/
 MaxSupportedLangVersion=14.0
-Optimize=false
+MetadataUpdaterSupport=false
+Optimize=true
 OutputType=Exe
 ProjectAssetsFile=<PATH>obj/project.assets.json
 RootNamespace=sif.agent
-RunCommand=path:bin%2FDebug%2Fnet10.0%2Fsif-agent
+RunCommand=path:bin%2FRelease%2Fnet10.0%2Fsif-agent
 TargetFramework=net10.0
 TargetFrameworkIdentifier=.NETCoreApp
 TargetFrameworkVersion=v10.0
@@ -120,6 +120,8 @@ Services/
  TerminalInputClassifier.cs
  TerminalInputLayout.cs
  ThinkingTagStreamParser.cs
+ ToolArgumentNames.cs
+ ToolCallDisplay.cs
  ToolCallHistory.cs
  ToolLoopDetector.cs
  ToolRegistry.cs

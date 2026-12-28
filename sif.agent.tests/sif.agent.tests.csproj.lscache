@@ -83,14 +83,17 @@ HistoryCompactorTests.cs
 HostCapabilitiesTests.cs
 ImageSupportTests.cs
 ModelCatalogTests.cs
+ModelContextTests.cs
 ReadToolTests.cs
 ShellCommandPolicyTests.cs
+SkillStoreTests.cs
 SteeringCommentTests.cs
 StreamingLoopDetectorTests.cs
 StreamingProgressTests.cs
 TerminalInputClassifierTests.cs
 TerminalInputLayoutTests.cs
 ThinkingTagStreamParserTests.cs
+ToolCallDisplayTests.cs
 ToolCallHistoryTests.cs
 ToolLoopDetectorTests.cs
 ToolRegistryArgumentTests.cs

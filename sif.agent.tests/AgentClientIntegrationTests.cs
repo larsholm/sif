@@ -529,6 +529,119 @@ public sealed class AgentClientIntegrationTests
         Assert.DoesNotContain(history, message => message.Content.Contains("The task is not finished", StringComparison.Ordinal));
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ChatWithToolsKeepsAndShowsTextWrittenNextToToolCalls(bool streaming)
+    {
+        const string message = """
+            {
+              "role": "assistant",
+              "content": "<think>hidden</think>The bug is in the parser.",
+              "tool_calls": [
+                { "index": 0, "id": "call_1", "type": "function", "function": { "name": "read", "arguments": "{\"path\":\"missing.txt\"}" } }
+              ]
+            }
+            """;
+        await using var server = new ChatCompletionStub();
+        if (streaming)
+        {
+            server.EnqueueStream(ChatStreamChunk(message), ChatStreamChunk("{}", "tool_calls"));
+            server.EnqueueStream(ChatStreamChunk("{\"content\":\"done\"}"), ChatStreamChunk("{}", "stop"));
+        }
+        else
+        {
+            server.Enqueue(ChatResponse(message, finishReason: "tool_calls"));
+            server.Enqueue(ChatResponse("""{"role":"assistant","content":"done"}"""));
+        }
+
+        var client = new AgentClient(TestConfig(server.BaseUrl, ConfiguredDefaultModel()), ["read"]);
+        var history = new List<ChatMessage> { new("user", "find the bug") };
+
+        var (_, output) = await CaptureConsoleOutputAsync(
+            () => WithTimeout(client.ChatWithToolsAsync(history, streaming: streaming)));
+
+        Assert.Equal("The bug is in the parser.", history[1].Content);
+        Assert.Single(history[1].ToolCalls);
+        Assert.Contains("The bug is in the parser.", output);
+        var sent = server.Requests[1].Json.RootElement.GetProperty("messages")[1];
+        Assert.Equal("The bug is in the parser.", MessageText(sent));
+        Assert.Equal("call_1", sent.GetProperty("tool_calls")[0].GetProperty("id").GetString());
+    }
+
+    [Fact]
+    public async Task ChatWithToolsWarnsOnceBeforeCompactionWithoutChangingHistory()
+    {
+        await using var server = new ChatCompletionStub();
+        for (var i = 0; i < 3; i++)
+        {
+            server.Enqueue(ChatResponse($$"""
+                {
+                  "role": "assistant",
+                  "content": null,
+                  "tool_calls": [
+                    { "id": "call_{{i}}", "type": "function", "function": { "name": "read", "arguments": "{\"path\":\"missing{{i}}.txt\"}" } }
+                  ]
+                }
+                """, finishReason: "tool_calls"));
+        }
+        server.Enqueue(ChatResponse("""{"role":"assistant","content":"done"}"""));
+
+        var client = new AgentClient(TestConfig(server.BaseUrl, ConfiguredDefaultModel()), ["read"]);
+        var history = new List<ChatMessage> { new("user", "original task") };
+        var progress = new Queue<double?>([0.5, 0.75, 0.8]);
+
+        await WithTimeout(client.ChatWithToolsAsync(history, compactionProgress: progress.Dequeue));
+
+        int Warnings(int request) => server.Requests[request].Json.RootElement.GetProperty("messages")
+            .EnumerateArray().Count(m => m.GetRawText().Contains("Sif context notice", StringComparison.Ordinal));
+        Assert.Equal([0, 0, 1, 1], Enumerable.Range(0, 4).Select(Warnings));
+        Assert.Equal("user", server.Requests[2].Json.RootElement.GetProperty("messages").EnumerateArray().Last().GetProperty("role").GetString());
+        Assert.Equal("original task", Assert.Single(history, m => m.Role == "user").Content);
+    }
+
+    [Fact]
+    public async Task McpSchemasAreSentOnlyAfterTheToolIsEnabled()
+    {
+        await using var server = new ChatCompletionStub();
+        server.Enqueue(ChatResponse("""
+            {
+              "role": "assistant",
+              "content": null,
+              "tool_calls": [
+                { "id": "call_1", "type": "function", "function": { "name": "tool_catalog", "arguments": "{\"enable\":[\"issue_search\",\"nope\"]}" } }
+              ]
+            }
+            """, finishReason: "tool_calls"));
+        server.Enqueue(ChatResponse("""{"role":"assistant","content":"done"}"""));
+
+        await using var mcp = new McpService();
+        foreach (var name in new[] { "issue_search", "issue_create" })
+        {
+            mcp.GetTools().Add(OpenAI.Chat.ChatTool.CreateFunctionTool(
+                name, $"Short text for {name}. Long details.\nMore details.",
+                BinaryData.FromString("""{"type":"object","properties":{"secretParameter":{"type":"string"}}}""")));
+        }
+        var client = new AgentClient(TestConfig(server.BaseUrl, ConfiguredDefaultModel()), ["read"], mcp);
+        var history = new List<ChatMessage> { new("user", "find issues") };
+
+        await WithTimeout(client.ChatWithToolsAsync(history));
+
+        JsonElement[] Functions(int request) => server.Requests[request].Json.RootElement.GetProperty("tools")
+            .EnumerateArray().Select(tool => tool.GetProperty("function")).ToArray();
+        string[] Names(int request) => Functions(request).Select(f => f.GetProperty("name").GetString()!).Order().ToArray();
+
+        Assert.Equal(["read", "tool_catalog"], Names(0));
+        var catalog = Functions(0).Single(f => f.GetProperty("name").GetString() == "tool_catalog").GetProperty("description").GetString();
+        Assert.EndsWith("issue_search: Short text for issue_search\nissue_create: Short text for issue_create", catalog);
+        Assert.DoesNotContain("secretParameter", server.Requests[0].Json.RootElement.GetRawText());
+
+        Assert.Equal(["issue_search", "read", "tool_catalog"], Names(1));
+        Assert.Contains("secretParameter", server.Requests[1].Json.RootElement.GetRawText());
+        Assert.Contains("Enabled: issue_search", history[2].Content);
+        Assert.Contains("Unknown tools: nope", history[2].Content);
+    }
+
     [Fact]
     public async Task ChatWithToolsCompactsAndRetriesWhenContextWindowIsFull()
     {
@@ -857,6 +970,7 @@ public sealed class AgentClientIntegrationTests
         Assert.Contains("Now answer.", output);
         Assert.Contains("streamed tool result", output);
         Assert.Single(Regex.Matches(output, "Tool: read", RegexOptions.CultureInvariant).Cast<Match>());
+        Assert.Single(Regex.Matches(output, "→ read ", RegexOptions.CultureInvariant).Cast<Match>());
         Assert.True(
             output.IndexOf("Tool: read", StringComparison.Ordinal) <
             output.IndexOf("Result (", StringComparison.Ordinal));

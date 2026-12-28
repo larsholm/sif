@@ -172,7 +172,7 @@ Both features need the `context` tool, which is on by default. If you set your o
 
 Tool results over 60,000 characters are stored in `~/.sif/context/`. The model receives a short handle such as `ctx_abc123` and can search or read the stored result.
 
-Before each model request, `sif` checks the size of the conversation and summarizes older messages if needed, keeping the most recent ones. This starts at about 60% of the detected context window, up to 180,000 tokens. Set `COMPACTION_THRESHOLD` to choose your own limit, or to `0` to turn off automatic compaction.
+Before each model request, `sif` checks the size of the conversation and summarizes older messages if needed, keeping the most recent ones. This starts at about 60% of the detected context window, up to 180,000 tokens. At 70% of that limit, `sif` asks the model once to write down its findings and remaining steps, so they carry over into the summary. Set `COMPACTION_THRESHOLD` to choose your own limit, or to `0` to turn off automatic compaction.
 
 ## Models and Profiles
 
@@ -208,6 +208,8 @@ See the [extension README](https://github.com/larsholm/sif/blob/main/sif.vscode/
 
 ## MCP Servers
 
+To save context, the model first sees only the name and a short description of each MCP tool. It gets the full parameters of a tool when it enables that tool.
+
 Add servers to `~/.sif/sif-agent.json`:
 
 ```json
@@ -236,7 +238,15 @@ Skills are Markdown files with reusable instructions. `sif` loads them at startu
 - `.sif/skills/` in the current directory and every parent directory
 - `~/.sif/skills/`
 
-Use either `my-skill.md` or `my-skill/SKILL.md`. The full text of every skill is added to the system prompt, so keep them short if your model has a small context window.
+Use either `my-skill.md` or `my-skill/SKILL.md`. The model sees each skill's name and description, and reads the file when a task matches. Set the description in front matter; without one, the first line of the file is used:
+
+```markdown
+---
+description: How to write release notes. Use when preparing a release.
+---
+```
+
+If the `read` tool is not enabled, the full text of every skill is added to the system prompt instead.
 
 ## Configuration
 

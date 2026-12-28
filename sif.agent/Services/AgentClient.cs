@@ -36,10 +36,14 @@ internal class AgentClient
         "The conversation history was compacted while you were working on the current task. " +
         "The task is not finished: continue from the most recent tool results above without repeating completed steps. " +
         "Do not restart the task or stop to summarize progress.";
+
+    /// <summary>Share of the automatic compaction limit at which the model is told to note its progress.</summary>
+    internal const double CompactionWarningLevel = 0.7;
     private readonly OpenAI.Chat.ChatClient _chatClient;
     private readonly HashSet<string> _availableLocalTools = new(StringComparer.OrdinalIgnoreCase);
     private readonly HashSet<string> _activeLocalTools = new(StringComparer.OrdinalIgnoreCase);
     private readonly List<OpenAI.Chat.ChatTool> _mcpTools = new();
+    private readonly HashSet<string> _activeMcpTools = new(StringComparer.OrdinalIgnoreCase);
     private readonly McpService? _mcpService;
     private readonly bool _thinkingEnabled;
     private readonly string _modelName;
@@ -50,6 +54,7 @@ internal class AgentClient
     // client is created (startup probe, profile switch).
     private readonly AgentConfig _config;
     private bool _compactionRequiresReasoning;
+    private bool _compactionWarningSent;
 
     /// <summary>
     /// Set once the provider has refused image input for this model; images are
@@ -119,11 +124,10 @@ internal class AgentClient
 
         if (enabledTools?.Length > 0)
         {
-            foreach (var tool in ExpandToolNames(enabledTools))
-                _availableLocalTools.Add(tool);
-
-            foreach (var tool in SelectInitialTools(_availableLocalTools))
-                _activeLocalTools.Add(tool);
+            var (active, optional) = GetInitialTools(enabledTools);
+            _activeLocalTools.UnionWith(active);
+            _availableLocalTools.UnionWith(active);
+            _availableLocalTools.UnionWith(optional);
         }
         
         if (_mcpService != null)
@@ -409,7 +413,8 @@ internal class AgentClient
         Func<IReadOnlyList<string>>? takeSteeringComments = null,
         Action? onHistoryChanged = null,
         bool streaming = false,
-        HistoryCompaction? maybeCompact = null)
+        HistoryCompaction? maybeCompact = null,
+        Func<double?>? compactionProgress = null)
     {
         var toolCallsAsText = false;
         var messages = ToRequestMessages(history);
@@ -572,14 +577,23 @@ internal class AgentClient
                     var toolCalls = responseToolCalls
                         .Select(NormalizeToolCall)
                         .ToList();
-                    messages.Add(OpenAI.Chat.ChatMessage.CreateAssistantMessage(toolCalls.Select(call => call.ToolCall)));
+
+                    // Text next to the calls often holds the model's findings and plan.
+                    var callText = ChatResponseParsing.StripThinkingTags(contentText).Trim();
+                    if (callText.Length > 0)
+                    {
+                        AnsiConsole.WriteLine();
+                        await UiService.DisplayMarkdown(callText);
+                    }
+
                     var callMessage = new ChatMessage(
                         "assistant",
-                        "",
+                        callText,
                         toolCalls: toolCalls.Select(call => new ModelRequestToolCall(
                             call.ToolCall.Id,
                             call.ToolCall.FunctionName,
                             call.ArgumentsJson)).ToArray());
+                    messages.Add(ToRequestMessage(callMessage, includeImages: false));
                     requestMessages.Add(ToRequestSnapshotMessage(callMessage));
 
                     ToolLoop? detectedToolLoop = null;
@@ -592,8 +606,9 @@ internal class AgentClient
                         var argsJson = normalizedCall.ArgumentsJson;
 
                         var preview = argsJson.Length > 80 ? argsJson.Substring(0, 80) + "..." : argsJson;
-                        if (streamedResult?.ToolCallAnnouncements.ElementAtOrDefault(toolIndex) != true)
-                            AnsiConsole.MarkupLine($"\n[dim]Tool: {toolName.EscapeMarkup()} ({preview.EscapeMarkup()})[/]");
+                        // A streamed call was announced by name before its arguments arrived.
+                        var announced = streamedResult?.ToolCallAnnouncements.ElementAtOrDefault(toolIndex) == true;
+                        AnsiConsole.MarkupLine(ToolCallDisplay.ToMarkup(announced ? "→ " : "\nTool: ", toolName, argsJson));
 
                         var toolSw = System.Diagnostics.Stopwatch.StartNew();
                         string toolResult;
@@ -615,6 +630,10 @@ internal class AgentClient
                             }
                             else if (_mcpService != null)
                             {
+                                // A call without enabling the tool first is a guess at its
+                                // parameters; include the schema from now on.
+                                if (_mcpTools.Any(tool => tool.FunctionName.Equals(toolName, StringComparison.OrdinalIgnoreCase)))
+                                    _activeMcpTools.Add(toolName);
                                 var output = await _mcpService.ExecuteToolAsync(toolName, argsJson);
                                 toolResult = output.Text;
                                 toolImages.AddRange(output.Images);
@@ -701,6 +720,16 @@ internal class AgentClient
                         requestMessages.Add(ToRequestSnapshotMessage(imageMessage));
                     }
 
+                    // Sent with the request but kept out of history: compaction retains
+                    // the newest user message as the active task, and that must stay the
+                    // user's own. The notes the model writes in reply are what is kept.
+                    if (TakeCompactionWarning(compactionProgress?.Invoke()) is { } compactionWarning)
+                    {
+                        AnsiConsole.MarkupLine("\n[dim]Compaction is approaching; asking the model to note its progress.[/]");
+                        messages.Add(OpenAI.Chat.ChatMessage.CreateUserMessage(compactionWarning));
+                        requestMessages.Add(new ModelRequestMessage("user", compactionWarning));
+                    }
+
                     if (takeSteeringComments?.Invoke() is { Count: > 0 } steeringComments)
                     {
                         foreach (var comment in steeringComments)
@@ -760,6 +789,34 @@ internal class AgentClient
 
                 return (cleanContent, totalTokens);
             }
+    }
+
+    /// <summary>Lets the model be warned again, once the history has been compacted.</summary>
+    internal void ResetCompactionWarning() => _compactionWarningSent = false;
+
+    /// <summary>
+    /// The warning to send at this share of the compaction limit, or null. It is given
+    /// once until the history shrinks, and not when compaction is already due.
+    /// </summary>
+    internal string? TakeCompactionWarning(double? progress)
+    {
+        if (progress is not { } share)
+            return null;
+
+        if (share < CompactionWarningLevel)
+        {
+            _compactionWarningSent = false;
+            return null;
+        }
+
+        if (_compactionWarningSent || share >= 1)
+            return null;
+
+        _compactionWarningSent = true;
+        return $"Sif context notice: this conversation is at {(int)(share * 100)}% of the size at which older messages are " +
+               "automatically replaced by a summary. In the same reply as your next tool call, briefly state your key findings, " +
+               "decisions, and remaining steps so that they are carried over. Then keep working on the task as normal: " +
+               "do not stop, rush, or cut the work short because of this notice. If the task is already finished, give your final answer.";
     }
 
     private static void DisplayCompactionStats(CompactionStats stats)
@@ -1206,17 +1263,46 @@ internal class AgentClient
     private List<OpenAI.Chat.ChatTool> GetCurrentTools()
     {
         var visible = new HashSet<string>(_activeLocalTools, StringComparer.OrdinalIgnoreCase);
-        if (_availableLocalTools.Except(_activeLocalTools, StringComparer.OrdinalIgnoreCase).Any())
+        var inactiveMcpTools = _mcpTools.Where(tool => !_activeMcpTools.Contains(tool.FunctionName)).ToList();
+        if (inactiveMcpTools.Count > 0 ||
+            _availableLocalTools.Except(_activeLocalTools, StringComparer.OrdinalIgnoreCase).Any())
             visible.Add("tool_catalog");
 
         var tools = ToolRegistry.GetTools(visible.ToArray());
-        tools.AddRange(_mcpTools);
+
+        // Full MCP schemas can take thousands of tokens in every request, so list
+        // the tools briefly and send a schema only once the model enables its tool.
+        if (inactiveMcpTools.Count > 0)
+        {
+            var index = tools.FindIndex(tool => tool.FunctionName == "tool_catalog");
+            tools[index] = OpenAI.Chat.ChatTool.CreateFunctionTool(
+                "tool_catalog",
+                "List or enable optional tools. Enable a tool here to get its parameters before you call it. Available MCP tools:\n" +
+                string.Join('\n', inactiveMcpTools.Select(DescribeMcpTool)),
+                tools[index].FunctionParameters);
+        }
+
+        tools.AddRange(_mcpTools.Where(tool => _activeMcpTools.Contains(tool.FunctionName)));
         return tools;
+    }
+
+    /// <summary>One short line for a tool: its name and the first sentence of its description.</summary>
+    internal static string DescribeMcpTool(OpenAI.Chat.ChatTool tool)
+    {
+        const int maxLength = 100;
+        var description = (tool.FunctionDescription ?? "").Trim().ReplaceLineEndings("\n").Split('\n')[0].Trim();
+        var sentenceEnd = description.IndexOf(". ", StringComparison.Ordinal);
+        if (sentenceEnd >= 0)
+            description = description[..sentenceEnd];
+        if (description.Length > maxLength)
+            description = description[..maxLength].TrimEnd() + "...";
+        return description.Length == 0 ? tool.FunctionName : $"{tool.FunctionName}: {description}";
     }
 
     private string RunToolCatalog(string argsJson)
     {
         var enabled = new List<string>();
+        var unknown = new List<string>();
         if (!JsonArgs.TryParseObject(argsJson, out var doc, out var argsError))
             return $"Error: tool_catalog expected JSON object arguments. {argsError}";
 
@@ -1232,17 +1318,29 @@ internal class AgentClient
                     _activeLocalTools.Add(name);
                     enabled.Add(name);
                 }
+                else if (_mcpTools.Any(tool => tool.FunctionName.Equals(name, StringComparison.OrdinalIgnoreCase)))
+                {
+                    _activeMcpTools.Add(name);
+                    enabled.Add(name);
+                }
+                else
+                {
+                    unknown.Add(name);
+                }
             }
 
             var optional = _availableLocalTools
                 .Except(_activeLocalTools, StringComparer.OrdinalIgnoreCase)
                 .OrderBy(t => t, StringComparer.OrdinalIgnoreCase)
-                .Select(t => $"{t}: {DescribeTool(t)}");
+                .Select(t => $"{t}: {DescribeTool(t)}")
+                .Concat(_mcpTools.Where(tool => !_activeMcpTools.Contains(tool.FunctionName)).Select(DescribeMcpTool));
 
             var sb = new StringBuilder();
             if (enabled.Count > 0)
                 sb.AppendLine("Enabled: " + string.Join(", ", enabled));
-            sb.AppendLine("Active: " + string.Join(", ", _activeLocalTools.OrderBy(t => t, StringComparer.OrdinalIgnoreCase)));
+            if (unknown.Count > 0)
+                sb.AppendLine("Unknown tools: " + string.Join(", ", unknown));
+            sb.AppendLine("Active: " + string.Join(", ", _activeLocalTools.Concat(_activeMcpTools).OrderBy(t => t, StringComparer.OrdinalIgnoreCase)));
             sb.AppendLine("Optional tools:");
             var optionalText = string.Join('\n', optional);
             sb.AppendLine(string.IsNullOrWhiteSpace(optionalText) ? "(none)" : optionalText);
@@ -1297,6 +1395,17 @@ internal class AgentClient
         }
     }
 
+    /// <summary>
+    /// Splits the configured tools into those the model can call from the start
+    /// and those it must first enable through tool_catalog.
+    /// </summary>
+    internal static (string[] Active, string[] Optional) GetInitialTools(IEnumerable<string> enabledTools)
+    {
+        var available = new HashSet<string>(ExpandToolNames(enabledTools), StringComparer.OrdinalIgnoreCase);
+        var active = SelectInitialTools(available).ToArray();
+        return (active, available.Except(active, StringComparer.OrdinalIgnoreCase).ToArray());
+    }
+
     private static IEnumerable<string> SelectInitialTools(HashSet<string> available)
     {
         var initial = new[] { "bash", "read", "edit", "write", "ctx_search", "ctx_read", "ctx_summarize", "roslyn" };
@@ -1307,7 +1416,7 @@ internal class AgentClient
         }
     }
 
-    private static string DescribeTool(string toolName)
+    internal static string DescribeTool(string toolName)
     {
         return toolName switch
         {
