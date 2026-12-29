@@ -406,9 +406,11 @@ internal class AgentApp
                         modelReadiness = new ModelReadinessService(config);
                         if (shouldRestart)
                         {
-                            history.Clear();
+                            // Start a separate chat: saving the cleared history to the
+                            // current one would destroy a chat the user can resume.
+                            conversation = conversation.StartNew(config.Model);
+                            history = [];
                             goal = null;
-                            conversation.SetGoal(null);
                             var initialSys = BuildInitialSystemPrompt(null, tools, skills);
                             if (!string.IsNullOrWhiteSpace(initialSys))
                                 history.Add(new ChatMessage("system", initialSys));
@@ -428,7 +430,9 @@ internal class AgentApp
             if (messageImages is not null)
                 pendingImages.Clear();
             history.Add(new ChatMessage("user", historyContent, images: messageImages));
-            conversation.Save(history);
+            // The model can change after the chat was created (/model, or resuming
+            // under another profile), so record the one that answers this turn.
+            conversation.Save(history, config.Model);
 
             if (!isAutomaticInput && goal?.IsActive == true && goal.ConsecutiveTurnsWithoutTools > 0)
             {
@@ -845,7 +849,7 @@ internal class AgentApp
             case "help":
                 AnsiConsole.MarkupLine("[bold]/model[/]             Select a saved profile or provider model");
                 AnsiConsole.MarkupLine("[bold]/model list[/]        List model profiles and show current one");
-                AnsiConsole.MarkupLine("[bold]/model switch <n>[/]  Switch to profile <name> (clears conversation)\n");
+                AnsiConsole.MarkupLine("[bold]/model switch <n>[/]  Switch to profile <name> (starts a new chat)\n");
                 break;
             default:
                 // Treat unknown subcommand as a profile name to switch to
@@ -878,7 +882,7 @@ internal class AgentApp
     {
         var newClient = new AgentClient(config, tools, mcpService);
         await ShowSwitchedModelHeader(config, tools, mcpService, skillsCount);
-        AnsiConsole.MarkupLine("[dim]Conversation cleared. Start a new message to continue.[/]\n");
+        AnsiConsole.MarkupLine("[dim]Started a new chat. Use /resume to return to an earlier one.[/]\n");
         return (newClient, true);
     }
 
@@ -908,7 +912,7 @@ internal class AgentApp
         table.AddRow("[bold]/sys <prompt>[/]", "Change the system prompt");
         table.AddRow("[bold]/model[/]", "Select a saved profile or provider model");
         table.AddRow("[bold]/model list[/]", "List model profiles and show current one");
-        table.AddRow("[bold]/model <name>[/]", "Switch to a model profile (clears conversation)");
+        table.AddRow("[bold]/model <name>[/]", "Switch to a model profile (starts a new chat)");
         table.AddRow("[bold]/image <path>[/]", "Attach a PNG, JPEG, GIF or WebP image to your next message");
         table.AddRow("[bold]/image[/]", "Attach the image on the clipboard to your next message");
         table.AddRow("[bold]/image clear[/]", "Remove images not yet sent");

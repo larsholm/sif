@@ -105,7 +105,7 @@ The agent starts immediately. After each turn, a separate request to the same mo
 
 ### Saved chats
 
-Chats are saved to `~/.sif/conversations/` as you go. If `sif` exits unexpectedly, it offers to resume the unfinished chat the next time you start it in the same directory. Use `/resume` to choose any saved chat, or `/resume <id>` to open one directly.
+Chats are saved to `~/.sif/conversations/` as you go. If `sif` exits unexpectedly, it offers to resume the unfinished chat the next time you start it in the same directory. Use `/resume` to choose any saved chat (the list shows each one's folder and the model it last used), or `/resume <id>` to open one directly.
 
 ### Commands
 
@@ -113,7 +113,7 @@ Chats are saved to `~/.sif/conversations/` as you go. If `sif` exits unexpectedl
 |---------|-------------|
 | `/goal [condition\|clear]` | Set, show, or clear the goal |
 | `/model` | Choose a saved profile or a model from your providers |
-| `/model <name>` | Switch to a profile; clears the conversation |
+| `/model <name>` | Switch to a profile and start a new chat; the current one stays in `/resume` |
 | `/model list` | List profiles |
 | `/resume [id]` | Resume a saved chat |
 | `/image [path\|clear]` | Attach an image file (or, with no path, the clipboard image) to your next message |

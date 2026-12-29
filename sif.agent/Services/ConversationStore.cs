@@ -53,7 +53,9 @@ internal sealed class ConversationStore
         return store;
     }
 
-    public void Save(IReadOnlyList<ChatMessage> history)
+    /// <param name="history">The full conversation to persist.</param>
+    /// <param name="model">The model now answering this chat; omit to keep the recorded one.</param>
+    public void Save(IReadOnlyList<ChatMessage> history, string? model = null)
     {
         var messages = history.Select(message => new StoredChatMessage(
             message.Role,
@@ -71,6 +73,7 @@ internal sealed class ConversationStore
             Status = ActiveStatus,
             MessageCount = messages.Count,
             Preview = MakePreview(messages),
+            Model = string.IsNullOrWhiteSpace(model) ? Session.Model : model,
             Title = firstUserMessage == null ? null : Session.Title ?? MakeTitle(firstUserMessage.Content),
             HasUserMessages = messages.Any(message =>
                 message.Role.Equals("user", StringComparison.OrdinalIgnoreCase))
@@ -98,6 +101,17 @@ internal sealed class ConversationStore
     {
         Session = Session with { Status = ClosedStatus, UpdatedAt = DateTimeOffset.UtcNow.ToString("O") };
         WriteMetadata();
+    }
+
+    /// <summary>
+    /// Closes this conversation, leaving its history and goal resumable, and returns
+    /// a new empty one with its own context store.
+    /// </summary>
+    public ConversationStore StartNew(string? model)
+    {
+        Close();
+        ContextStore.StartNewSession();
+        return Create(_rootPath, model);
     }
 
     public static IReadOnlyList<ConversationSession> List()
