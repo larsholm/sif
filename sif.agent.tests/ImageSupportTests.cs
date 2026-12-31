@@ -186,7 +186,8 @@ public sealed class ImageSupportTests : IDisposable
     {
         var home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
         Assert.Equal(Path.Combine(home, "Pictures", "a b.png"), ImageAttachments.NormalizePath("'~/Pictures/a b.png'"));
-        Assert.Equal("/tmp/a b.png", ImageAttachments.NormalizePath("file:///tmp/a%20b.png"));
+        // On Windows this is a path on the current drive.
+        Assert.Equal(Path.GetFullPath("/tmp/a b.png"), ImageAttachments.NormalizePath("file:///tmp/a%20b.png"));
     }
 
     [Fact]

@@ -145,8 +145,9 @@ internal static class RemoteControl
         }
         catch (OperationCanceledException) when (approval.Choice is not null)
         {
-            // The prompt hides the cursor and does not get to show it again.
-            AnsiConsole.Cursor.Show();
+            // The prompt hides the cursor and does not get to show it again. Without a console there is none to show.
+            if (!Console.IsOutputRedirected)
+                AnsiConsole.Cursor.Show();
             AnsiConsole.MarkupLine($"\n[dim]Answered from the hub:[/] {approval.Choice.EscapeMarkup()}");
             return approval.Choice;
         }
