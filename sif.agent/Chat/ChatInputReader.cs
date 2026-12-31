@@ -19,6 +19,8 @@ internal static class ChatInputReader
         ("/compact", "Summarize older conversation history now", false),
         ("/context", "Show the last model request and persisted-state summary", true),
         ("/goal", "Set, inspect, or clear a session goal", true),
+        ("/hub", "Show the connection to your sif hub", false),
+        ("/image", "Attach an image file, or the clipboard image, to your next message", true),
         ("/model", "Select a saved profile or provider model, or switch by name", true),
         ("/resume", "Load a saved conversation", true),
         ("/sys", "Change the system prompt", true),
@@ -50,6 +52,10 @@ internal static class ChatInputReader
             ["/model"] =
             [
                 ("list", "List model profiles and show current one", false),
+            ],
+            ["/image"] =
+            [
+                ("clear", "Remove images not yet sent", false),
             ],
             ["/goal"] =
             [
@@ -107,7 +113,23 @@ internal static class ChatInputReader
         return suggestions[Math.Clamp(suggestionIndex, 0, suggestions.Count - 1)].Display;
     }
 
+    // What was typed but not sent when a message from the hub took its place.
+    private static string _draft = "";
+
     internal static async Task<string?> ReadAsync(Lazy<List<string>> files, List<string> inputHistory)
+    {
+        SessionFeed.SetWaiting();
+        try
+        {
+            return await ReadInputAsync(files, inputHistory);
+        }
+        finally
+        {
+            SessionFeed.SetWorking();
+        }
+    }
+
+    private static async Task<string?> ReadInputAsync(Lazy<List<string>> files, List<string> inputHistory)
     {
         const string PromptText = "> ";
         const string PromptMarkup = "[blue]>[/] ";
@@ -270,11 +292,27 @@ internal static class ChatInputReader
         try
         {
             AnsiConsole.Write(new Markup(PromptMarkup));
+            if (_draft.Length > 0)
+            {
+                SetInput(_draft);
+                _draft = "";
+            }
 
             while (true)
             {
                 if (!Console.KeyAvailable)
                 {
+                    if (RemoteControl.TryTakeInput(out var remoteInput))
+                    {
+                        _draft = sb.ToString();
+                        suggestionsDismissed = true;
+                        suggestionFilter = remoteInput;
+                        SetInput(remoteInput);
+                        MoveCursorToRenderedBottom();
+                        AnsiConsole.MarkupLine("\n[dim](from the hub)[/]");
+                        return remoteInput;
+                    }
+
                     await Task.Delay(20);
                     continue;
                 }

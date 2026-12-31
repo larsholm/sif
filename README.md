@@ -13,11 +13,12 @@ sif
 
 ## Highlights
 
-- **Stops models going in circles.** Local models sometimes repeat the same reasoning or rerun the same failing command. `sif` detects both, tells the model to change approach, and stops the turn if the same tool calls keep repeating.
+- **Stops models going in circles.** Local models sometimes repeat the same reasoning, get stuck writing the same text into a file, or rerun the same failing command. `sif` detects all of these, tells the model to change approach, and stops the turn if the same tool calls keep repeating.
 - **Works until the job is done.** `/goal all tests pass` keeps the agent going turn after turn. A separate model request checks the evidence after each turn and decides whether the goal is met.
 - **Fits long sessions into small context windows.** `sif` detects the model's context window where the server reports it and summarizes older history before it fills up. Large tool results are stored on disk, where the model can search them.
 - **Understands C#.** Roslyn tools find symbols and report compiler errors using your real solution and project files.
 - **Sees what you see in VS Code.** The companion extension shares your open file, cursor, selection, and debug console output.
+- **Goes with you.** The [hub](#hub) lists the chats running on all your machines on one web page, where you can follow them, steer them, and answer approvals from your phone.
 - **Checks shell commands before running them.** Every command in a line is checked, including those inside pipes, `$(...)`, and `sh -c`. Unknown commands need your approval, and destructive ones such as `git reset --hard` ask every time. File tools ask before touching anything outside your project.
 
 `sif` also supports [MCP servers](#mcp-servers), [skills](#skills), [model profiles](#models-and-profiles), and [resuming saved chats](#saved-chats).
@@ -30,7 +31,7 @@ You need the [.NET 10 or .NET 11 SDK](https://dotnet.microsoft.com/download) and
 dotnet tool install --global sif.agent   # install
 sif update                               # update
 sif vscode install                       # add the VS Code extension (optional)
-sif uninstall                            # remove sif and the extension
+sif uninstall                            # remove sif, the extension, and the hub service
 ```
 
 Once a day, `sif` checks where it was installed from for a newer version: nuget.org, or the GitHub branch for a source install. If it finds one, it offers to update and restart. `sif update` checks right away. Set `AGENT_UPDATE_CHECK_ENABLED=false` to turn the check off, or `AGENT_AUTO_UPDATE_ENABLED=true` to update without asking.
@@ -105,7 +106,7 @@ The agent starts immediately. After each turn, a separate request to the same mo
 
 ### Saved chats
 
-Chats are saved to `~/.sif/conversations/` as you go. If `sif` exits unexpectedly, it offers to resume the unfinished chat the next time you start it in the same directory. Use `/resume` to choose any saved chat, or `/resume <id>` to open one directly.
+Chats are saved to `~/.sif/conversations/` as you go. If `sif` exits unexpectedly, it offers to resume the unfinished chat the next time you start it in the same directory. Use `/resume` to choose any saved chat (the list shows each one's folder and the model it last used), or `/resume <id>` to open one directly.
 
 ### Commands
 
@@ -113,14 +114,16 @@ Chats are saved to `~/.sif/conversations/` as you go. If `sif` exits unexpectedl
 |---------|-------------|
 | `/goal [condition\|clear]` | Set, show, or clear the goal |
 | `/model` | Choose a saved profile or a model from your providers |
-| `/model <name>` | Switch to a profile; clears the conversation |
+| `/model <name>` | Switch to a profile and start a new chat; the current one stays in `/resume` |
 | `/model list` | List profiles |
 | `/resume [id]` | Resume a saved chat |
+| `/image [path\|clear]` | Attach an image file (or, with no path, the clipboard image) to your next message |
 | `/compact` | Summarize older history now; requires the `context` tool |
 | `/clear` | Clear the conversation and active goal |
 | `/sys <prompt>` | Change the system prompt |
 | `/context` | Show what was sent in the last model request |
 | `/context help` | List commands for inspecting and trimming context |
+| `/hub` | Show the connection to your [hub](#hub) |
 | `/vscode` | Show the detected editor context |
 | `/debug [latest\|list]` | Show recent errors |
 | `/help` | Show help |
@@ -171,7 +174,7 @@ Both features need the `context` tool, which is on by default. If you set your o
 
 Tool results over 60,000 characters are stored in `~/.sif/context/`. The model receives a short handle such as `ctx_abc123` and can search or read the stored result.
 
-Before each model request, `sif` checks the size of the conversation and summarizes older messages if needed, keeping the most recent ones. This starts at about 60% of the detected context window, up to 180,000 tokens. Set `COMPACTION_THRESHOLD` to choose your own limit, or to `0` to turn off automatic compaction.
+Before each model request, `sif` checks the size of the conversation and summarizes older messages if needed, keeping the most recent ones. This starts at about 60% of the detected context window, up to 180,000 tokens. At 70% of that limit, `sif` asks the model once to write down its findings and remaining steps, so they carry over into the summary. Set `COMPACTION_THRESHOLD` to choose your own limit, or to `0` to turn off automatic compaction.
 
 ## Models and Profiles
 
@@ -205,7 +208,30 @@ Run `sif vscode install`, restart VS Code, and start `sif` in a new integrated t
 
 See the [extension README](https://github.com/larsholm/sif/blob/main/sif.vscode/README.md) for its commands and settings.
 
+## Hub
+
+The hub is a small web server on one of your machines. Every `sif` chat on the machines that have joined it shows up on its page, where you can read along, send messages, stop or steer the agent, and answer approval questions.
+
+```sh
+sif hub install   # on the machine that runs the hub: set a password, start it now and at boot
+sif hub pair      # there too: show a one-time command for another machine
+sif hub join      # on the other machine: find the hub on the local network and enter the code
+```
+
+Each machine joins once. New chats then report to the hub by themselves, and find it again on the local network if its address changes. Start `sif --no-hub` to keep a chat off it, or run `sif hub leave` to stop reporting from that machine.
+
+- **Which chats:** those open in a terminal. A chat that you have closed cannot be continued from the hub.
+- **Away from home:** use a VPN such as Tailscale instead of opening the port to the internet. `tailscale serve --bg https+insecure://localhost:7430` also gives the page a certificate that browsers trust.
+- **Firewall:** the hub uses port 7430, over TCP for connections and UDP to be found. With `ufw`, run `sudo ufw allow 7430`.
+- **From the page** you can use `/goal`, `/clear`, and `/compact`. Other commands, and "Allow always", are only available in the terminal.
+
+Whoever has the password can run commands on your machines through the agent, so choose a strong one. All connections are encrypted. Because the hub makes its own certificate, browsers show a warning the first time. Machines remember that certificate when they join, and never connect to a hub with another one.
+
+The hub needs the ASP.NET Core runtime, which comes with Microsoft's SDK but is a separate package on some Linux distributions (`aspnet-runtime` on Arch). `sif hub install` supports Linux with systemd and macOS. On Windows, keep `sif hub run` open instead; Windows machines can join any hub.
+
 ## MCP Servers
+
+To save context, the model first sees only the name and a short description of each MCP tool. It gets the full parameters of a tool when it enables that tool.
 
 Add servers to `~/.sif/sif-agent.json`:
 
@@ -235,7 +261,15 @@ Skills are Markdown files with reusable instructions. `sif` loads them at startu
 - `.sif/skills/` in the current directory and every parent directory
 - `~/.sif/skills/`
 
-Use either `my-skill.md` or `my-skill/SKILL.md`. The full text of every skill is added to the system prompt, so keep them short if your model has a small context window.
+Use either `my-skill.md` or `my-skill/SKILL.md`. The model sees each skill's name and description, and reads the file when a task matches. Set the description in front matter; without one, the first line of the file is used:
+
+```markdown
+---
+description: How to write release notes. Use when preparing a release.
+---
+```
+
+If the `read` tool is not enabled, the full text of every skill is added to the system prompt instead.
 
 ## Configuration
 
@@ -252,7 +286,7 @@ Run `sif config` to show your settings and `sif config --set KEY=value` to save 
 | `MODEL_TIMEOUT_SECONDS` | `--timeout` | Model request timeout | SDK default |
 | `THINKING_ENABLED` | `--thinking true\|false` | Enable and show model reasoning | `true` |
 | `COMPACTION_THRESHOLD` | - | Token threshold for compaction; `0` disables it | See [Context and compaction](#context-and-compaction) |
-| `LOOP_DETECTED_MESSAGE` | - | Message sent after a reasoning loop | `You were caught in a loop, please continue` |
+| `LOOP_DETECTED_MESSAGE` | - | Message sent after a loop in the model's output | `You were caught in a loop, please continue` |
 | `AUTO_UPDATE_ENABLED` | - | Offer to update when a chat starts | `false` |
 | `AUTO_UPDATE_SOURCE` | - | NuGet feed or local package folder for updates | nuget.org |
 
@@ -265,11 +299,13 @@ Other flags:
 | `-p`, `--profile` | Start a chat with a saved profile and make it the active one |
 | `-s`, `--system` | Set the system prompt |
 | `-n`, `--no-stream` | Wait for the complete response instead of streaming it |
+| `--no-hub` | Do not report this chat to the [hub](#hub) |
 
 ## Development
 
 ```sh
 dotnet test sif.agent.tests/sif.agent.tests.csproj
+dotnet run --project sif.agent -- hub run --port 7431   # try the hub from your checkout
 ./sif.agent/build.sh install   # build and install your checkout on Linux or macOS
 ```
 

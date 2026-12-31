@@ -12,6 +12,7 @@ internal class CliArgs
     public string? BaseUrl { get; set; }
     public string? ApiKey { get; set; }
     public bool NoStream { get; set; }
+    public bool NoHub { get; set; }
     public string[]? Tools { get; set; }
     public bool? Thinking { get; set; }
     public float? Temperature { get; set; }

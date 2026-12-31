@@ -41,6 +41,16 @@
     <EmbeddedResource Include="../sif.vscode/README.md" LogicalName="sif.vscode.README.md" />
   </ItemGroup>
 
+  <!-- The hub is a program of its own (see sif.hub.csproj). Only its protocol code is shared. -->
+  <PropertyGroup>
+    <HubOutput>../sif.hub/bin/$(Configuration)/$(TargetFramework)/</HubOutput>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../sif.hub/Shared/*.cs" LinkBase="Hub/Shared" />
+    <ProjectReference Include="../sif.hub/sif.hub.csproj" ReferenceOutputAssembly="false" Private="false" />
+    <None Include="$(HubOutput)sif-hub.dll;$(HubOutput)sif-hub.deps.json;$(HubOutput)sif-hub.runtimeconfig.json" LinkBase="hub" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
   <ItemGroup>
     <PackageReference Include="Microsoft.CodeAnalysis.CSharp.Workspaces" Version="5.3.0" />
     <PackageReference Include="Microsoft.CodeAnalysis.Workspaces.MSBuild" Version="5.3.0" />

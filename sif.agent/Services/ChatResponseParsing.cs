@@ -194,6 +194,44 @@ internal static class ChatResponseParsing
     }
 
     /// <summary>
+    /// Returns whether the provider refused a request because the model does not
+    /// accept image input, as llama.cpp without a vision projector, vLLM with a
+    /// text-only model, OpenRouter and other OpenAI-compatible servers report it.
+    /// </summary>
+    public static bool IsImageInputUnsupported(ClientResultException ex)
+    {
+        var text = (ex.Message + "\n" + TryReadRawResponse(ex)).ToLowerInvariant();
+        string[] phrases =
+        [
+            "image input is not supported",
+            "mmproj",
+            "support image input",
+            "does not support image",
+            "doesn't support image",
+            "not support images",
+            "images are not supported",
+            "image inputs are not supported",
+            "not a multimodal model",
+            "does not support multimodal",
+            "does not support vision",
+            "vision is not supported",
+            "unknown variant `image_url`",
+        ];
+        return phrases.Any(phrase => text.Contains(phrase, StringComparison.Ordinal));
+    }
+
+    /// <summary>
+    /// Identifies llama-server failing to evaluate an image in the prompt
+    /// ("failed to process mtmd chunk"). It can fail the same way for every
+    /// identical request and then succeed once the prompt is laid out differently.
+    /// </summary>
+    public static bool IsImageProcessingFailure(ClientResultException ex)
+    {
+        var text = (ex.Message + "\n" + TryReadRawResponse(ex)).ToLowerInvariant();
+        return text.Contains("failed to process mtmd chunk", StringComparison.Ordinal);
+    }
+
+    /// <summary>
     /// Returns whether a failed model request is safe to retry without changing
     /// the conversation. This includes temporary provider statuses and transport
     /// failures, but deliberately excludes malformed tool-call responses because
@@ -203,7 +241,7 @@ internal static class ChatResponseParsing
     {
         if (ex is ClientResultException clientEx)
         {
-            if (IsProviderToolParseError(clientEx))
+            if (IsProviderToolParseError(clientEx) || IsImageInputUnsupported(clientEx))
                 return false;
 
             if (IsModelRuntimeUnavailable(clientEx))

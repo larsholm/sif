@@ -26,7 +26,7 @@ internal static class HistoryCompactor
         int[] RecentCharacterLimits)
     {
         public bool HasOversizedRecentMessages =>
-            RecentMessages.Where((message, i) => message.Content.Length > RecentCharacterLimits[i]).Any();
+            RecentMessages.Where((message, i) => message.TextLength > RecentCharacterLimits[i]).Any();
     }
 
     /// <summary>
@@ -77,6 +77,23 @@ internal static class HistoryCompactor
             ? $"request ~{requestBudget.EstimatedInputTokens / 1000.0:0.0}k + {requestBudget.ReservedOutputTokens / 1000.0:0.0}k reserved output / {requestBudget.ContextLength!.Value / 1000.0:0.0}k context"
             : $"history ~{estimatedHistoryTokens / 1000.0:0.0}k, threshold {config.CompactionThreshold / 1000.0:0.0}k";
         return await ExecuteCompactionAsync(history, client, config, plan, reason, cancellationToken);
+    }
+
+    /// <summary>
+    /// How close the history is to automatic compaction, where 1 means that it is due.
+    /// Uses the same limits as <see cref="MaybeCompactAsync"/>. Null if automatic
+    /// compaction is off.
+    /// </summary>
+    internal static double? GetCompactionProgress(IReadOnlyList<ChatMessage> history, AgentClient client, AgentConfig config, bool hasContextTool)
+    {
+        if (config.CompactionThreshold <= 0 || !hasContextTool)
+            return null;
+
+        var progress = (double)client.EstimateHistoryTokens(history) / config.CompactionThreshold;
+        var requestBudget = client.EstimateRequestBudget(history, config.DetectedContextLength);
+        return requestBudget.AvailableInputTokens is { } available
+            ? Math.Max(progress, (double)requestBudget.EstimatedInputTokens / Math.Max(1, available))
+            : progress;
     }
 
     /// <summary>
@@ -150,7 +167,7 @@ internal static class HistoryCompactor
 
             // A re-compaction replaces the previous summary in the system prompt,
             // so carry it into the new summary instead of dropping it.
-            var sections = plan.MessagesToSummarize.Select(msg => $"[{msg.Role}]\n{msg.Content}\n\n");
+            var sections = plan.MessagesToSummarize.Select(msg => $"[{msg.Role}]\n{msg.ContentWithToolCalls()}\n\n");
             if (!string.IsNullOrWhiteSpace(plan.PreviousSummary))
                 sections = sections.Prepend($"[previous compaction summary]\n{plan.PreviousSummary}\n\n");
 
@@ -255,6 +272,8 @@ Conversation:
 
         var chunks = plan.MessagesToSummarize.Count > 0 ? BuildCompactionChunks() : [];
         AnsiConsole.MarkupLine($"[dim]Compacting history ({reason}, {chunks.Count:N0} chunk(s))...[/]");
+        var tokensBefore = client.EstimateHistoryTokens(history);
+        var sw = System.Diagnostics.Stopwatch.StartNew();
 
         try
         {
@@ -291,6 +310,15 @@ Conversation:
                 var msg = plan.RecentMessages[i];
                 var limit = plan.RecentCharacterLimits[i];
                 var content = msg.Content;
+                var toolCalls = msg.ToolCalls;
+                if (msg.TextLength > limit && toolCalls.Count > 0)
+                {
+                    toolCalls = ToolCallHistory.ShrinkArguments(
+                        toolCalls,
+                        Math.Max(0, limit - content.Length),
+                        call => ContextStore.Store($"{call.Name} arguments (compaction)", call.Arguments).Id);
+                }
+
                 if (content.Length > limit)
                 {
                     var entry = ContextStore.Store($"{msg.Role} message (compaction)", content);
@@ -298,13 +326,16 @@ Conversation:
                               $"\n... ({content.Length - limit:N0} more chars stored as {entry.Id}; use ctx_read with that id for the full text)";
                 }
 
-                newHistory.Add(new ChatMessage(msg.Role, content));
+                newHistory.Add(msg.With(content, toolCalls));
             }
 
             history.Clear();
             history.AddRange(newHistory);
+            client.ResetCompactionWarning();
 
-            AnsiConsole.MarkupLine($"[dim]Compaction complete. Reduced history to {history.Count} messages.[/]\n");
+            AnsiConsole.MarkupLine(
+                $"[dim]Compaction complete in {AgentClient.FormatDuration(sw.Elapsed)}. Reduced history to {history.Count} messages, " +
+                $"{CompactionStats.FormatReduction(tokensBefore, client.EstimateHistoryTokens(history))} tokens.[/]\n");
             return true;
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
@@ -349,7 +380,8 @@ Conversation:
     /// newest message. In addition, retain the newest user message so tool-heavy
     /// turns do not compact into a system/assistant-only request. Some
     /// OpenAI-compatible providers reject such requests, and the user message is
-    /// also the clearest statement of the active task.
+    /// also the clearest statement of the active task. An assistant message with
+    /// tool calls and the results after it count as one message and stay together.
     /// </summary>
     internal static (List<ChatMessage> MessagesToSummarize, List<ChatMessage> RecentMessages)
         PartitionMessagesForCompaction(IReadOnlyList<ChatMessage> messages, int recentMessageCount, int recentCharacterBudget)
@@ -359,14 +391,17 @@ Conversation:
 
         var firstRecentIndex = messages.Count;
         var recentCharacters = 0L;
-        while (firstRecentIndex > 0 && messages.Count - firstRecentIndex < recentMessageCount)
+        for (var retained = 0; firstRecentIndex > 0 && retained < recentMessageCount; retained++)
         {
-            var length = messages[firstRecentIndex - 1].Content.Length;
+            var start = ToolRoundStart(messages, firstRecentIndex - 1);
+            var length = 0L;
+            for (var i = start; i < firstRecentIndex; i++)
+                length += messages[i].TextLength;
             if (firstRecentIndex < messages.Count && recentCharacters + length > recentCharacterBudget)
                 break;
 
             recentCharacters += length;
-            firstRecentIndex--;
+            firstRecentIndex = start;
         }
 
         var newestUserIndex = -1;
@@ -393,6 +428,18 @@ Conversation:
     }
 
     /// <summary>
+    /// The index of the assistant message whose calls the tool result at
+    /// <paramref name="index"/> answers, or the index itself for other messages.
+    /// </summary>
+    private static int ToolRoundStart(IReadOnlyList<ChatMessage> messages, int index)
+    {
+        var start = index;
+        while (start > 0 && messages[start].Role == "tool")
+            start--;
+        return messages[start].ToolCalls.Count > 0 ? start : index;
+    }
+
+    /// <summary>
     /// Per-message character limits that fit retained messages into the budget.
     /// The budget is shared evenly, smaller messages keep their full length and
     /// pass their unused share on, and no limit drops below a readable minimum.
@@ -402,10 +449,10 @@ Conversation:
         var limits = new int[messages.Count];
         var remainingBudget = (long)characterBudget;
         var remainingCount = messages.Count;
-        foreach (var i in Enumerable.Range(0, messages.Count).OrderBy(i => messages[i].Content.Length))
+        foreach (var i in Enumerable.Range(0, messages.Count).OrderBy(i => messages[i].TextLength))
         {
             var share = remainingBudget / remainingCount;
-            limits[i] = (int)Math.Min(messages[i].Content.Length, Math.Max(share, MinRetainedMessageChars));
+            limits[i] = (int)Math.Min(messages[i].TextLength, Math.Max(share, MinRetainedMessageChars));
             remainingBudget = Math.Max(0, remainingBudget - limits[i]);
             remainingCount--;
         }

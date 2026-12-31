@@ -224,7 +224,7 @@ public sealed class AgentClientIntegrationTests
         var client = new AgentClient(config);
         var history = new List<ChatMessage> { new("user", "solve it") };
 
-        var exception = await Assert.ThrowsAsync<ReasoningLoopDetectedException>(
+        var exception = await Assert.ThrowsAsync<GenerationLoopDetectedException>(
             () => WithTimeout(client.ChatStreamingAsync(history)));
 
         Assert.Contains("repeating loop", exception.Message, StringComparison.OrdinalIgnoreCase);
@@ -249,6 +249,77 @@ public sealed class AgentClientIntegrationTests
         Assert.Contains("truncated", exception.Message, StringComparison.OrdinalIgnoreCase);
         Assert.Contains("context", exception.Message, StringComparison.OrdinalIgnoreCase);
         Assert.DoesNotContain(history, message => message.Role == "assistant");
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ChatWithToolsSurfacesPlainJsonErrorReturnedWithHttp200(bool streaming)
+    {
+        // LM Studio answers an unknown path (e.g. a base URL missing /v1) with
+        // HTTP 200, application/json and a string-valued "error" field.
+        await using var server = new ChatCompletionStub();
+        server.Enqueue(200, """{"error":"Unexpected endpoint or method. (POST /chat/completions)"}""");
+
+        var client = new AgentClient(TestConfig(server.BaseUrl, ConfiguredDefaultModel()));
+        var history = new List<ChatMessage> { new("user", "hello") };
+
+        var exception = await Assert.ThrowsAnyAsync<Exception>(
+            () => WithTimeout(client.ChatWithToolsAsync(history, streaming: streaming)));
+
+        var message = AgentErrorFormatter.ToUserMessage(exception);
+        Assert.Contains("Unexpected endpoint or method", message);
+        Assert.Contains("/v1", message);
+        Assert.DoesNotContain(history, m => m.Role == "assistant");
+    }
+
+    [Theory]
+    [InlineData("http://100.106.86.87:1234", "http://100.106.86.87:1234/v1")]
+    [InlineData("http://100.106.86.87:1234/", "http://100.106.86.87:1234/v1")]
+    [InlineData("http://localhost:1234/v1", "http://localhost:1234/v1")]
+    [InlineData("http://localhost:1234/v1/", "http://localhost:1234/v1")]
+    [InlineData("https://openrouter.ai/api/v1", "https://openrouter.ai/api/v1")]
+    [InlineData("https://proxy.example/llm", "https://proxy.example/llm")]
+    [InlineData("not a url", "not a url")]
+    public void NormalizeChatEndpointAddsV1OnlyWhenUrlHasNoPath(string baseUrl, string expected)
+    {
+        Assert.Equal(expected, AgentClient.NormalizeChatEndpoint(baseUrl));
+    }
+
+    [Fact]
+    public async Task ChatWithToolsPostsToV1WhenBaseUrlHasNoPath()
+    {
+        await using var server = new ChatCompletionStub();
+        server.EnqueueStream(
+            ChatStreamChunk("{\"role\":\"assistant\",\"content\":\"hi\"}"),
+            ChatStreamChunk("{}", "stop"));
+
+        var rootUrl = server.BaseUrl[..^"/v1".Length];
+        var client = new AgentClient(TestConfig(rootUrl, ConfiguredDefaultModel()));
+        var history = new List<ChatMessage> { new("user", "hello") };
+
+        var (response, _) = await WithTimeout(client.ChatWithToolsAsync(history, streaming: true));
+
+        Assert.Equal("hi", response);
+        Assert.Equal("/v1/chat/completions", Assert.Single(server.Requests).Path);
+    }
+
+    [Fact]
+    public async Task ChatWithToolsRejectsStreamWithoutEvents()
+    {
+        await using var server = new ChatCompletionStub();
+        // An empty stream is retried as a transient failure; every attempt is empty.
+        for (var attempt = 0; attempt < 3; attempt++)
+            server.EnqueueEventStream("");
+
+        var client = new AgentClient(TestConfig(server.BaseUrl, ConfiguredDefaultModel()));
+        var history = new List<ChatMessage> { new("user", "hello") };
+
+        var exception = await Assert.ThrowsAnyAsync<Exception>(
+            () => WithTimeout(client.ChatWithToolsAsync(history, streaming: true)));
+
+        Assert.Contains("without sending any data", AgentErrorFormatter.ToUserMessage(exception));
+        Assert.DoesNotContain(history, m => m.Role == "assistant");
     }
 
     [Fact]
@@ -325,10 +396,11 @@ public sealed class AgentClientIntegrationTests
             message.GetProperty("role").GetString() == "user" &&
             MessageText(message) == "User steering comment: also check whether the note is empty");
 
-        Assert.Contains(history, message =>
-            message.Role == "assistant" &&
-            message.Content.Contains("Tool call from prior turn: read", StringComparison.Ordinal) &&
-            message.Content.Contains("tool result text", StringComparison.Ordinal));
+        Assert.Equal(["user", "assistant", "tool", "user", "assistant"], history.Select(message => message.Role));
+        var call = Assert.Single(history[1].ToolCalls);
+        Assert.Equal(("call_read_1", "read"), (call.Id, call.Name));
+        Assert.Equal("call_read_1", history[2].ToolCallId);
+        Assert.Contains("tool result text", history[2].Content, StringComparison.Ordinal);
         Assert.Contains(history, message =>
             message.Role == "user" &&
             message.Content == "User steering comment: also check whether the note is empty");
@@ -455,6 +527,119 @@ public sealed class AgentClientIntegrationTests
         Assert.Equal("user", lastMessage.GetProperty("role").GetString());
         Assert.Contains("The task is not finished", MessageText(lastMessage), StringComparison.Ordinal);
         Assert.DoesNotContain(history, message => message.Content.Contains("The task is not finished", StringComparison.Ordinal));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ChatWithToolsKeepsAndShowsTextWrittenNextToToolCalls(bool streaming)
+    {
+        const string message = """
+            {
+              "role": "assistant",
+              "content": "<think>hidden</think>The bug is in the parser.",
+              "tool_calls": [
+                { "index": 0, "id": "call_1", "type": "function", "function": { "name": "read", "arguments": "{\"path\":\"missing.txt\"}" } }
+              ]
+            }
+            """;
+        await using var server = new ChatCompletionStub();
+        if (streaming)
+        {
+            server.EnqueueStream(ChatStreamChunk(message), ChatStreamChunk("{}", "tool_calls"));
+            server.EnqueueStream(ChatStreamChunk("{\"content\":\"done\"}"), ChatStreamChunk("{}", "stop"));
+        }
+        else
+        {
+            server.Enqueue(ChatResponse(message, finishReason: "tool_calls"));
+            server.Enqueue(ChatResponse("""{"role":"assistant","content":"done"}"""));
+        }
+
+        var client = new AgentClient(TestConfig(server.BaseUrl, ConfiguredDefaultModel()), ["read"]);
+        var history = new List<ChatMessage> { new("user", "find the bug") };
+
+        var (_, output) = await CaptureConsoleOutputAsync(
+            () => WithTimeout(client.ChatWithToolsAsync(history, streaming: streaming)));
+
+        Assert.Equal("The bug is in the parser.", history[1].Content);
+        Assert.Single(history[1].ToolCalls);
+        Assert.Contains("The bug is in the parser.", output);
+        var sent = server.Requests[1].Json.RootElement.GetProperty("messages")[1];
+        Assert.Equal("The bug is in the parser.", MessageText(sent));
+        Assert.Equal("call_1", sent.GetProperty("tool_calls")[0].GetProperty("id").GetString());
+    }
+
+    [Fact]
+    public async Task ChatWithToolsWarnsOnceBeforeCompactionWithoutChangingHistory()
+    {
+        await using var server = new ChatCompletionStub();
+        for (var i = 0; i < 3; i++)
+        {
+            server.Enqueue(ChatResponse($$"""
+                {
+                  "role": "assistant",
+                  "content": null,
+                  "tool_calls": [
+                    { "id": "call_{{i}}", "type": "function", "function": { "name": "read", "arguments": "{\"path\":\"missing{{i}}.txt\"}" } }
+                  ]
+                }
+                """, finishReason: "tool_calls"));
+        }
+        server.Enqueue(ChatResponse("""{"role":"assistant","content":"done"}"""));
+
+        var client = new AgentClient(TestConfig(server.BaseUrl, ConfiguredDefaultModel()), ["read"]);
+        var history = new List<ChatMessage> { new("user", "original task") };
+        var progress = new Queue<double?>([0.5, 0.75, 0.8]);
+
+        await WithTimeout(client.ChatWithToolsAsync(history, compactionProgress: progress.Dequeue));
+
+        int Warnings(int request) => server.Requests[request].Json.RootElement.GetProperty("messages")
+            .EnumerateArray().Count(m => m.GetRawText().Contains("Sif context notice", StringComparison.Ordinal));
+        Assert.Equal([0, 0, 1, 1], Enumerable.Range(0, 4).Select(Warnings));
+        Assert.Equal("user", server.Requests[2].Json.RootElement.GetProperty("messages").EnumerateArray().Last().GetProperty("role").GetString());
+        Assert.Equal("original task", Assert.Single(history, m => m.Role == "user").Content);
+    }
+
+    [Fact]
+    public async Task McpSchemasAreSentOnlyAfterTheToolIsEnabled()
+    {
+        await using var server = new ChatCompletionStub();
+        server.Enqueue(ChatResponse("""
+            {
+              "role": "assistant",
+              "content": null,
+              "tool_calls": [
+                { "id": "call_1", "type": "function", "function": { "name": "tool_catalog", "arguments": "{\"enable\":[\"issue_search\",\"nope\"]}" } }
+              ]
+            }
+            """, finishReason: "tool_calls"));
+        server.Enqueue(ChatResponse("""{"role":"assistant","content":"done"}"""));
+
+        await using var mcp = new McpService();
+        foreach (var name in new[] { "issue_search", "issue_create" })
+        {
+            mcp.GetTools().Add(OpenAI.Chat.ChatTool.CreateFunctionTool(
+                name, $"Short text for {name}. Long details.\nMore details.",
+                BinaryData.FromString("""{"type":"object","properties":{"secretParameter":{"type":"string"}}}""")));
+        }
+        var client = new AgentClient(TestConfig(server.BaseUrl, ConfiguredDefaultModel()), ["read"], mcp);
+        var history = new List<ChatMessage> { new("user", "find issues") };
+
+        await WithTimeout(client.ChatWithToolsAsync(history));
+
+        JsonElement[] Functions(int request) => server.Requests[request].Json.RootElement.GetProperty("tools")
+            .EnumerateArray().Select(tool => tool.GetProperty("function")).ToArray();
+        string[] Names(int request) => Functions(request).Select(f => f.GetProperty("name").GetString()!).Order().ToArray();
+
+        Assert.Equal(["read", "tool_catalog"], Names(0));
+        var catalog = Functions(0).Single(f => f.GetProperty("name").GetString() == "tool_catalog").GetProperty("description").GetString();
+        Assert.EndsWith("issue_search: Short text for issue_search\nissue_create: Short text for issue_create", catalog);
+        Assert.DoesNotContain("secretParameter", server.Requests[0].Json.RootElement.GetRawText());
+
+        Assert.Equal(["issue_search", "read", "tool_catalog"], Names(1));
+        Assert.Contains("secretParameter", server.Requests[1].Json.RootElement.GetRawText());
+        Assert.Contains("Enabled: issue_search", history[2].Content);
+        Assert.Contains("Unknown tools: nope", history[2].Content);
     }
 
     [Fact]
@@ -785,6 +970,7 @@ public sealed class AgentClientIntegrationTests
         Assert.Contains("Now answer.", output);
         Assert.Contains("streamed tool result", output);
         Assert.Single(Regex.Matches(output, "Tool: read", RegexOptions.CultureInvariant).Cast<Match>());
+        Assert.Single(Regex.Matches(output, "→ read ", RegexOptions.CultureInvariant).Cast<Match>());
         Assert.True(
             output.IndexOf("Tool: read", StringComparison.Ordinal) <
             output.IndexOf("Result (", StringComparison.Ordinal));
@@ -813,11 +999,78 @@ public sealed class AgentClientIntegrationTests
         var client = new AgentClient(config, ["read"]);
         var history = new List<ChatMessage> { new("user", "inspect the project") };
 
-        var exception = await Assert.ThrowsAsync<ReasoningLoopDetectedException>(
+        var exception = await Assert.ThrowsAsync<GenerationLoopDetectedException>(
             () => WithTimeout(client.ChatWithToolsAsync(history, streaming: true)));
 
         Assert.Contains("repeating loop", exception.Message, StringComparison.OrdinalIgnoreCase);
         Assert.DoesNotContain(history, message => message.Role == "assistant");
+        Assert.Single(server.Requests);
+    }
+
+    [Fact]
+    public async Task ChatWithToolsStopsLoopingToolArgumentsWithoutRunningTheTool()
+    {
+        var file = Path.Combine(CreateTempDirectory(), "loop.txt");
+        var line = "the same line is written to the file over and over again\\n";
+        object ToolDelta(string arguments) => new
+        {
+            tool_calls = new[]
+            {
+                new { index = 0, id = "call_write", type = "function", function = new { name = "write", arguments } }
+            }
+        };
+
+        await using var server = new ChatCompletionStub();
+        server.EnqueueStream(
+            ChatStreamChunk(JsonSerializer.Serialize(ToolDelta($"{{\"path\":\"{JsonString(file)}\",\"content\":\""))),
+            ChatStreamChunk(JsonSerializer.Serialize(new
+            {
+                tool_calls = new[]
+                {
+                    new { index = 0, function = new { arguments = string.Concat(Enumerable.Repeat(line, 200)) } }
+                }
+            })),
+            ChatStreamChunk("""{"tool_calls":[{"index":0,"function":{"arguments":"\"}"}}]}"""),
+            ChatStreamChunk("{}", "tool_calls"));
+
+        var client = new AgentClient(TestConfig(server.BaseUrl, ConfiguredDefaultModel()), ["write"]);
+        var history = new List<ChatMessage> { new("user", "write the file") };
+
+        var exception = await Assert.ThrowsAsync<GenerationLoopDetectedException>(
+            () => WithTimeout(client.ChatWithToolsAsync(history, streaming: true)));
+
+        Assert.Contains("arguments of the write tool call", exception.Message, StringComparison.Ordinal);
+        Assert.False(File.Exists(file));
+        Assert.Single(history);
+        Assert.Single(server.Requests);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task StreamingStopsLoopingResponseText(bool withTools)
+    {
+        var sentence = "The change is complete and all of the checks have passed as expected. ";
+
+        await using var server = new ChatCompletionStub();
+        server.EnqueueStream(
+            ChatStreamChunk(JsonSerializer.Serialize(new
+            {
+                role = "assistant",
+                content = string.Concat(Enumerable.Repeat(sentence, 200))
+            })),
+            ChatStreamChunk("{}", "stop"));
+
+        var client = new AgentClient(TestConfig(server.BaseUrl, ConfiguredDefaultModel()), withTools ? ["read"] : null);
+        var history = new List<ChatMessage> { new("user", "summarize") };
+
+        var exception = await Assert.ThrowsAsync<GenerationLoopDetectedException>(
+            () => WithTimeout(withTools
+                ? client.ChatWithToolsAsync(history, streaming: true)
+                : client.ChatStreamingAsync(history)));
+
+        Assert.Contains("response text", exception.Message, StringComparison.Ordinal);
+        Assert.Single(history);
         Assert.Single(server.Requests);
     }
 
@@ -861,7 +1114,7 @@ public sealed class AgentClientIntegrationTests
     }
 
     [Fact]
-    public async Task ChatWithToolsSendsPriorToolHistoryAsAssistantText()
+    public async Task ChatWithToolsSendsToolResultWithoutCallAsAssistantText()
     {
         await using var server = new ChatCompletionStub();
         server.Enqueue(ChatResponse("""{"role":"assistant","content":"ok"}"""));
@@ -1002,7 +1255,7 @@ public sealed class AgentClientIntegrationTests
         Assert.Equal("task completed after recovery", response);
         Assert.Equal(6, server.Requests.Count);
         Assert.Contains(history, message =>
-            message.Role == "assistant" &&
+            message.Role == "tool" &&
             message.Content.Contains("completed tool work", StringComparison.Ordinal));
         Assert.Equal("task completed after recovery", history[^1].Content);
 
@@ -1091,6 +1344,105 @@ public sealed class AgentClientIntegrationTests
         Assert.Single(history);
     }
 
+    private const string ImageProcessingFailure =
+        """{"error":{"code":500,"message":"failed to process mtmd chunk","type":"server_error"}}""";
+
+    [Fact]
+    public async Task ChatWithToolsRetriesLlamaServerImageProcessingFailure()
+    {
+        // llama-server reports this inside the stream; it can succeed on the identical request.
+        await using var server = new ChatCompletionStub();
+        server.EnqueueStream(ImageProcessingFailure);
+        server.EnqueueStream(
+            ChatStreamChunk("""{"content":"recovered response"}"""),
+            ChatStreamChunk("{}", "stop"));
+
+        var client = new AgentClient(TestConfig(server.BaseUrl, ConfiguredDefaultModel()));
+        var history = new List<ChatMessage> { new("user", "continue") };
+
+        var (response, _) = await WithTimeout(client.ChatWithToolsAsync(history, streaming: true));
+
+        Assert.Equal("recovered response", response);
+        Assert.Equal(2, server.Requests.Count);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ChatWithToolsRebuildsRequestFromHistoryWhenImageProcessingKeepsFailing(bool keepsFailing)
+    {
+        var dir = CreateTempDirectory();
+        var file = Path.Combine(dir, "progress.txt");
+        await File.WriteAllTextAsync(file, "completed tool work");
+
+        await using var server = new ChatCompletionStub();
+        var toolDelta = JsonSerializer.Serialize(new
+        {
+            tool_calls = new[] { new
+            {
+                index = 0, id = "call_read", type = "function",
+                function = new { name = "read", arguments = JsonSerializer.Serialize(new { path = file }) }
+            } }
+        });
+        server.EnqueueStream(ChatStreamChunk(toolDelta), ChatStreamChunk("{}", "tool_calls"));
+        // The first request and both transient retries fail identically.
+        for (var attempt = 0; attempt < 3; attempt++)
+            server.EnqueueStream(ImageProcessingFailure);
+        if (keepsFailing)
+        {
+            for (var attempt = 0; attempt < 3; attempt++)
+                server.EnqueueStream(ImageProcessingFailure);
+        }
+        else
+        {
+            server.EnqueueStream(ChatStreamChunk("""{"content":"finished after rebuild"}"""),
+                ChatStreamChunk("{}", "stop"));
+        }
+
+        var client = new AgentClient(TestConfig(server.BaseUrl, ConfiguredDefaultModel()), ["read"]);
+        var history = new List<ChatMessage> { new("user", "read the file and finish") };
+
+        if (keepsFailing)
+        {
+            // Only one rebuild: then the error reaches the user.
+            // Two rounds of transient retries wait 1 + 2 seconds each.
+            await Assert.ThrowsAsync<ProviderStreamException>(
+                () => WithTimeout(client.ChatWithToolsAsync(history, streaming: true), seconds: 15));
+            Assert.Equal(7, server.Requests.Count);
+            return;
+        }
+
+        var (response, _) = await WithTimeout(client.ChatWithToolsAsync(history, streaming: true));
+
+        Assert.Equal("finished after rebuild", response);
+        Assert.Equal(5, server.Requests.Count);
+        Assert.Equal(server.Requests[1].Json.RootElement.GetProperty("messages").GetRawText(),
+            server.Requests[3].Json.RootElement.GetProperty("messages").GetRawText());
+
+        // The rebuilt request carries the tool call as history text, not as tool messages.
+        var rebuilt = server.Requests[4].Json.RootElement.GetProperty("messages").EnumerateArray().ToList();
+        Assert.DoesNotContain(rebuilt, message => message.GetProperty("role").GetString() == "tool");
+        Assert.Contains(rebuilt, message =>
+            MessageText(message).Contains("Tool call from prior turn: read") &&
+            MessageText(message).Contains("completed tool work"));
+    }
+
+    [Fact]
+    public async Task ChatWithToolsDoesNotRebuildForImageProcessingFailureBeforeAnyToolCall()
+    {
+        // With no tool calls yet, a rebuilt request would be identical to the failed one.
+        await using var server = new ChatCompletionStub();
+        for (var attempt = 0; attempt < 3; attempt++)
+            server.EnqueueStream(ImageProcessingFailure);
+
+        var client = new AgentClient(TestConfig(server.BaseUrl, ConfiguredDefaultModel()));
+        var history = new List<ChatMessage> { new("user", "continue") };
+
+        await Assert.ThrowsAsync<ProviderStreamException>(
+            () => WithTimeout(client.ChatWithToolsAsync(history, streaming: true)));
+        Assert.Equal(3, server.Requests.Count);
+    }
+
     [Fact]
     public async Task ChatWithToolsStopsAfterBoundedStreamRetriesAndRetainsFinalError()
     {
@@ -1146,7 +1498,8 @@ public sealed class AgentClientIntegrationTests
         Assert.Contains(retryMessages.EnumerateArray(), message =>
             message.GetProperty("role").GetString() == "tool" &&
             MessageText(message).Contains("completed tool work"));
-        Assert.Single(history, message => message.Content.Contains("Tool call from prior turn: read"));
+        Assert.Single(history, message => message.ToolCalls.Any(call => call.Name == "read"));
+        Assert.Single(history, message => message.Role == "tool");
     }
 
     [Fact]
@@ -1259,9 +1612,9 @@ public sealed class AgentClientIntegrationTests
             : config.Model;
     }
 
-    private static async Task<T> WithTimeout<T>(Task<T> task)
+    private static async Task<T> WithTimeout<T>(Task<T> task, int seconds = 5)
     {
-        var completed = await Task.WhenAny(task, Task.Delay(TimeSpan.FromSeconds(5)));
+        var completed = await Task.WhenAny(task, Task.Delay(TimeSpan.FromSeconds(seconds)));
         if (completed != task)
             throw new TimeoutException("Agent client call did not complete.");
 

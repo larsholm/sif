@@ -96,7 +96,7 @@ internal static class ContextCommandHandler
         ShowLastRequest(snapshot, full: false);
 
         var nonSystemMessages = history.Count(m => m.Role != "system");
-        var chars = history.Sum(m => m.Content.Length);
+        var chars = history.Sum(m => m.TextLength);
         var entries = ContextStore.ListEntries();
         var storedChars = entries.Sum(e => e.Length);
 
@@ -174,7 +174,7 @@ internal static class ContextCommandHandler
     private static void ShowMessages(List<ChatMessage> history, string title, bool full)
     {
         var messages = history
-            .Select(message => new ModelRequestMessage(message.Role, message.Content, message.ToolCallId))
+            .Select(message => new ModelRequestMessage(message.Role, message.ContentWithImageNotes(), message.ToolCallId, message.ToolCalls))
             .ToArray();
         ShowMessages(messages, title, full);
     }

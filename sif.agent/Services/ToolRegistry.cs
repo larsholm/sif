@@ -19,7 +19,14 @@ internal static class ToolRegistry
 
     public static List<OpenAI.Chat.ChatTool> GetTools(string[] enabled) => ToolSchemas.GetTools(enabled);
 
-    public static async Task<string> ExecuteAsync(string toolName, string argumentsJson, CancellationToken cancellationToken = default)
+    public static async Task<string> ExecuteAsync(string toolName, string argumentsJson, CancellationToken cancellationToken = default) =>
+        (await ExecuteWithImagesAsync(toolName, argumentsJson, cancellationToken)).Text;
+
+    /// <summary>
+    /// Runs a tool and returns its text together with any images it produced,
+    /// such as an image file returned by read.
+    /// </summary>
+    public static async Task<ToolOutput> ExecuteWithImagesAsync(string toolName, string argumentsJson, CancellationToken cancellationToken = default)
     {
         if (!JsonArgs.TryParseObject(argumentsJson, out var argsDoc, out var argsError))
             return $"Error: Tool '{toolName}' expected JSON object arguments. {argsError}";
@@ -30,8 +37,8 @@ internal static class ToolRegistry
 
             return toolName switch
             {
-                "bash" => await RunBashAsync(root, cancellationToken),
                 "read" => RunRead(root),
+                "bash" => await RunBashAsync(root, cancellationToken),
                 "edit" => RunEdit(root),
                 "write" => RunWrite(root),
                 "sleep" => await RunSleepAsync(root, cancellationToken),
@@ -216,7 +223,7 @@ internal static class ToolRegistry
 
     private static async Task<string> RunBashAsync(JsonElement root, CancellationToken cancellationToken)
     {
-        var command = JsonArgs.String(root, "", "command", "cmd", "script", "shell", "input");
+        var command = JsonArgs.String(root, "", ToolArgumentNames.Command);
         if (string.IsNullOrWhiteSpace(command))
             return "Error: command is required.";
 
@@ -224,7 +231,7 @@ internal static class ToolRegistry
         limit = Math.Clamp(limit, 1000, 120000);
 
         // Parse timeout parameter (default 30s, max 600s, min 1s)
-        var timeoutSeconds = JsonArgs.Double(root, 30, "timeout", "timeoutSeconds", "timeout_seconds", "seconds");
+        var timeoutSeconds = JsonArgs.Double(root, 30, ToolArgumentNames.Timeout);
         if (double.IsNaN(timeoutSeconds) || double.IsInfinity(timeoutSeconds))
             return "Error: timeout must be a finite number.";
         if (timeoutSeconds < 1)
@@ -509,11 +516,11 @@ internal static class ToolRegistry
         return bashScriptPath;
     }
 
-    private static string RunRead(JsonElement root)
+    private static ToolOutput RunRead(JsonElement root)
     {
-        var path = ResolvePath(JsonArgs.String(root, "", "path", "file", "filePath", "file_path", "filename"));
-        var skiplines = Math.Max(0, JsonArgs.Int(root, 0, "skiplines", "skipLines", "skip_lines", "skip", "offset"));
-        var limit = JsonArgs.Int(root, 1000, "limit", "lines", "maxLines", "max_lines", "max");
+        var path = ResolvePath(JsonArgs.String(root, "", ToolArgumentNames.Path));
+        var skiplines = Math.Max(0, JsonArgs.Int(root, 0, ToolArgumentNames.SkipLines));
+        var limit = JsonArgs.Int(root, 1000, ToolArgumentNames.LineLimit);
         limit = Math.Clamp(limit, 1, 5000);
 
         if (string.IsNullOrWhiteSpace(path) || path == Environment.CurrentDirectory)
@@ -527,6 +534,9 @@ internal static class ToolRegistry
 
         if (!File.Exists(path))
             return $"Error: File not found: {path}";
+
+        if (ImageFiles.HasImageSignature(path) && ReadImage(path) is { } image)
+            return image;
 
         if (LooksBinary(path))
         {
@@ -556,6 +566,29 @@ internal static class ToolRegistry
         return remaining > 0
             ? text + $"\n... ({remaining} more lines; pass skiplines={skiplines + taken.Count} to continue)"
             : text;
+    }
+
+    /// <summary>
+    /// Returns an image file as an image for the model to view, or null to
+    /// report the file as binary when it is not a complete supported image.
+    /// </summary>
+    private static ToolOutput? ReadImage(string path)
+    {
+        var ext = Path.GetExtension(path);
+        var kind = ext.Length > 0 ? ext.ToLowerInvariant() : "no extension";
+        var image = ImageFiles.TryLoad(path, out var error);
+        if (image is null)
+        {
+            var size = new FileInfo(path).Length;
+            if (size <= ImageFiles.MaxImageBytes)
+                return null;
+            return new ToolOutput($"Image file ({kind}, {ImageFiles.FormatSize(size)}): {error}");
+        }
+
+        return new ToolOutput(
+            $"Image file ({kind}, {image.Width}×{image.Height}, {ImageFiles.FormatSize(image.ByteCount)}). " +
+            "The image itself follows in the next message.",
+            [image]);
     }
 
     /// <summary>
@@ -589,12 +622,12 @@ internal static class ToolRegistry
 
     private static string RunEdit(JsonElement root)
     {
-        var path = ResolvePath(JsonArgs.String(root, "", "path", "file", "filePath", "file_path", "filename"));
+        var path = ResolvePath(JsonArgs.String(root, "", ToolArgumentNames.Path));
 
         // Accept multiple parameter name formats: camelCase or snake_case
-        var oldText = JsonArgs.String(root, "", "oldText", "old_text", "old", "search", "find", "target");
-        var newText = JsonArgs.String(root, "", "newText", "new_text", "new", "replacement", "replace", "with");
-        var replaceAll = JsonArgs.Bool(root, false, "replaceAll", "replace_all");
+        var oldText = JsonArgs.String(root, "", ToolArgumentNames.OldText);
+        var newText = JsonArgs.String(root, "", ToolArgumentNames.NewText);
+        var replaceAll = JsonArgs.Bool(root, false, ToolArgumentNames.ReplaceAll);
 
         // Validate inputs
         if (string.IsNullOrEmpty(path)) return "Error: path is required.";
@@ -741,8 +774,8 @@ internal static class ToolRegistry
 
     private static string RunWrite(JsonElement root)
     {
-        var path = ResolvePath(JsonArgs.String(root, "", "path", "file", "filePath", "file_path", "filename"));
-        var content = JsonArgs.String(root, "", "content", "text", "data", "body", "value");
+        var path = ResolvePath(JsonArgs.String(root, "", ToolArgumentNames.Path));
+        var content = JsonArgs.String(root, "", ToolArgumentNames.Content);
 
         if (string.IsNullOrEmpty(path) || path == Environment.CurrentDirectory)
             return "Error: path is required.";
