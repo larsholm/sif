@@ -56,7 +56,8 @@ internal sealed class HubServer : IAsyncDisposable
         {
             kestrel.AddServerHeader = false;
             kestrel.Limits.MaxRequestBodySize = 256 * 1024;
-            kestrel.Listen(Socket.OSSupportsIPv6 ? IPAddress.IPv6Any : IPAddress.Any, options.Port, listen => listen.UseHttps(certificate));
+            var listenOn = options.LocalOnly ? IPAddress.Loopback : Socket.OSSupportsIPv6 ? IPAddress.IPv6Any : IPAddress.Any;
+            kestrel.Listen(listenOn, options.Port, listen => listen.UseHttps(certificate));
         });
 
         var app = builder.Build();
@@ -388,7 +389,7 @@ internal sealed class HubServer : IAsyncDisposable
         var query = Encoding.ASCII.GetBytes(HubProtocol.DiscoveryQuery);
         try
         {
-            using var udp = new UdpClient(new IPEndPoint(IPAddress.Any, Port));
+            using var udp = new UdpClient(new IPEndPoint(_options.LocalOnly ? IPAddress.Loopback : IPAddress.Any, Port));
             while (true)
             {
                 try

@@ -2,12 +2,14 @@ namespace sif.hub;
 
 /// <param name="ExitWhenUpdated">Stop once sif is updated, for a service manager to start the new version.</param>
 /// <param name="Attached">Stop when standard input closes, which happens when the sif process that started the hub ends.</param>
+/// <param name="LocalOnly">Accept connections from this machine only. Tests use it, because listening on the network makes Windows ask about the firewall.</param>
 internal sealed record HubOptions(
     string DataDirectory,
     string Name,
     int Port = HubProtocol.DefaultPort,
     bool ExitWhenUpdated = false,
-    bool Attached = false)
+    bool Attached = false,
+    bool LocalOnly = false)
 {
     public static HubOptions? Parse(string[] args)
     {

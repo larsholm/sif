@@ -2,6 +2,7 @@ extern alias hub;
 
 using System.Net;
 using System.Net.Http.Json;
+using System.Net.NetworkInformation;
 using System.Text;
 using System.Text.Json;
 using sif.agent.Services;
@@ -31,7 +32,7 @@ public sealed class HubServerTests : IAsyncLifetime
         SessionFeed.Reset();
         RemoteControl.Reset();
         SetPassword(Password);
-        _server = await HubServer.StartAsync(new HubOptions(DataDirectory, "test hub", Port: 0));
+        _server = await HubServer.StartAsync(new HubOptions(DataDirectory, "test hub", Port: 0, LocalOnly: true));
     }
 
     public async Task DisposeAsync()
@@ -316,7 +317,7 @@ public sealed class HubServerTests : IAsyncLifetime
 
         var port = _server.Port;
         await _server.DisposeAsync();
-        _server = await HubServer.StartAsync(new HubOptions(DataDirectory, "test hub", port));
+        _server = await HubServer.StartAsync(new HubOptions(DataDirectory, "test hub", port, LocalOnly: true));
 
         using var browser = await LogInAsync();
         using var events = await OpenEventsAsync(browser);
@@ -328,6 +329,15 @@ public sealed class HubServerTests : IAsyncLifetime
     {
         var hub = Assert.Single(await HubDiscovery.FindAsync([IPAddress.Loopback], _server.Port));
         Assert.Equal(new DiscoveredHub("test hub", Url, _server.Fingerprint), hub);
+    }
+
+    /// <summary>Otherwise Windows asks about the firewall, and the tests cannot run unattended.</summary>
+    [Fact]
+    public void TestHubListensOnThisMachineOnly()
+    {
+        var listeners = IPGlobalProperties.GetIPGlobalProperties().GetActiveTcpListeners().Where(listener => listener.Port == _server.Port).ToList();
+        Assert.NotEmpty(listeners);
+        Assert.All(listeners, listener => Assert.True(IPAddress.IsLoopback(listener.Address)));
     }
 
     [Fact]
