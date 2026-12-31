@@ -610,6 +610,7 @@ internal class AgentClient
                         var announced = streamedResult?.ToolCallAnnouncements.ElementAtOrDefault(toolIndex) == true;
                         AnsiConsole.MarkupLine(ToolCallDisplay.ToMarkup(announced ? "→ " : "\nTool: ", toolName, argsJson));
 
+                        SessionFeed.RunningTool(toolName, argsJson);
                         var toolSw = System.Diagnostics.Stopwatch.StartNew();
                         string toolResult;
                         try
@@ -949,6 +950,7 @@ internal class AgentClient
                         ThrowIfReasoningLoops(reasoningLoopDetector, reasoningDelta);
                         if (_thinkingEnabled)
                         {
+                            SessionFeed.Thinking(reasoningDelta);
                             progress.CountVisible(reasoningDelta);
                             progress.BeforeVisibleOutput(leavesLineOpen: true);
                             if (!showedReasoning)
@@ -972,6 +974,10 @@ internal class AgentClient
                             ThrowIfReasoningLoops(reasoningLoopDetector, segment.Text);
                         else
                             ThrowIfOutputLoops(contentLoopDetector, segment.Text, "response text");
+                        if (!segment.IsReasoning)
+                            SessionFeed.Writing(segment.Text);
+                        else if (_thinkingEnabled)
+                            SessionFeed.Thinking(segment.Text);
                         progress.CountHidden(segment.Text, segment.IsReasoning ? "Thinking" : "Writing response");
                     }
 
@@ -1138,6 +1144,7 @@ internal class AgentClient
                 return;
             }
 
+            SessionFeed.Thinking(text);
             progress.CountVisible(text);
             progress.BeforeVisibleOutput(leavesLineOpen: true);
             if (displayedSection != StreamDisplaySection.Reasoning)
@@ -1157,6 +1164,7 @@ internal class AgentClient
                 return;
 
             ThrowIfOutputLoops(contentLoopDetector, text, "response text");
+            SessionFeed.Writing(text);
             progress.CountVisible(text);
             progress.BeforeVisibleOutput(leavesLineOpen: true);
             if (displayedSection == StreamDisplaySection.Reasoning)

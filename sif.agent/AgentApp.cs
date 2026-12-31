@@ -90,6 +90,9 @@ internal class AgentApp
                 return await RunUpdate(rest);
             case "vscode":
                 return RunVscode(rest);
+            case "hub":
+            case "server":
+                return await HubCli.RunAsync(rest);
             default:
                 AnsiConsole.MarkupLine($"[yellow]Unknown command: {cmd.EscapeMarkup()}[/]");
                 ShowHelp();
@@ -111,7 +114,8 @@ internal class AgentApp
         AnsiConsole.MarkupLine("  [bold]setup[/]  Run the first-launch setup wizard");
         AnsiConsole.MarkupLine("  [bold]update[/]  Update sif from where it was installed (nuget.org or GitHub source); -y skips the prompt");
         AnsiConsole.MarkupLine("  [bold]vscode[/]  Install, remove, or inspect the companion VS Code extension");
-        AnsiConsole.MarkupLine("  [bold]uninstall[/]  Remove the global tool and VS Code extension");
+        AnsiConsole.MarkupLine("  [bold]hub[/]  Follow and steer your chats from a browser; see 'sif hub help'");
+        AnsiConsole.MarkupLine("  [bold]uninstall[/]  Remove the global tool, VS Code extension, and hub service");
         AnsiConsole.WriteLine();
         AnsiConsole.MarkupLine("Options (all commands):");
         AnsiConsole.WriteLine("  -m, --model <name>     Model to use");
@@ -123,6 +127,7 @@ internal class AgentApp
         AnsiConsole.WriteLine("  -max, --max-tokens <v> Max tokens to generate");
         AnsiConsole.WriteLine("  --timeout <seconds>    Model request network timeout");
         AnsiConsole.WriteLine("  -n, --no-stream        Disable streaming output");
+        AnsiConsole.WriteLine("  --no-hub               Do not report this chat to the hub");
         AnsiConsole.WriteLine("  --tools <list>         Enable tools: bash,edit,read,write,sleep,serve,context,roslyn (comma-separated)");
         AnsiConsole.WriteLine("  --thinking <true|false> Enable model thinking/reasoning");
         AnsiConsole.WriteLine();
@@ -193,6 +198,9 @@ internal class AgentApp
         AnsiConsole.MarkupLine(BuildChatHeader(config, modelInfo, tools, mcpService, skills.Count));
         AnsiConsole.MarkupLine("Type [bold]/quit[/] or [bold]/exit[/] to quit, [bold]/clear[/] to reset conversation, [bold]/resume[/] for saved chats, [bold]/context[/] to inspect context, [bold]/help[/] for help.");
         AnsiConsole.MarkupLine("[dim]While the agent is working, 'btw <comment>' waits for the next tool call; any other comment interrupts.[/]");
+        await using var hub = opts.NoHub ? null : HubLink.Start();
+        if (hub is not null)
+            AnsiConsole.MarkupLine($"[dim]You can follow and steer this chat from the hub '{hub.HubName.EscapeMarkup()}'. Start with --no-hub to keep a chat off it.[/]");
         AnsiConsole.MarkupLine("[dim]Press Ctrl+C to exit.[/]\n");
 
         var history = new List<ChatMessage>();
@@ -226,6 +234,7 @@ internal class AgentApp
             conversation.Save(history);
         }
 
+        SessionFeed.Publish(history, conversation.Session);
         var goal = RestoreGoalForResume(conversation);
         var goalEvaluator = new GoalEvaluator(config);
         var modelReadiness = new ModelReadinessService(config);
@@ -361,6 +370,12 @@ internal class AgentApp
                 else if (trimmed == "/debug" || trimmed.StartsWith("/debug "))
                 {
                     HandleDebugCommand(trimmed);
+                }
+                else if (trimmed == "/hub")
+                {
+                    AnsiConsole.MarkupLine(hub is not null
+                        ? $"[dim]Hub '{hub.HubName.EscapeMarkup()}': {hub.Status.EscapeMarkup()}.[/]\n"
+                        : "[dim]This chat does not report to a hub. See `sif hub help`.[/]\n");
                 }
                 else if (trimmed == "/vscode")
                 {
@@ -528,12 +543,14 @@ internal class AgentApp
             {
                 AnsiConsole.MarkupLine($"[yellow]{ex.Message.EscapeMarkup()}[/]");
                 conversation.Save(history);
+                SessionFeed.SetNotice(ex.Message);
                 AnsiConsole.MarkupLine("[dim]Your request and the completed tool results were kept; give new guidance or type 'continue'.[/]\n");
             }
             catch (GenerationLoopDetectedException ex)
             {
                 AnsiConsole.MarkupLine($"[yellow]{ex.Message.EscapeMarkup()}[/]");
                 conversation.Save(history);
+                SessionFeed.SetNotice(ex.Message);
                 pendingInput = config.LoopDetectedMessage;
                 pendingInputIsAutomatic = true;
                 AnsiConsole.MarkupLine("[dim]The task was kept in context; continuing with the configured loop-detected message.[/]\n");
@@ -543,6 +560,7 @@ internal class AgentApp
                 var debugPath = DebugLog.Save("chat-loop", ex, DescribeContextState(config, client, history));
                 AnsiConsole.MarkupLine($"[red]Error:[/] {AgentErrorFormatter.ToUserMessage(ex).EscapeMarkup()}");
                 AnsiConsole.MarkupLine($"[dim]Debug saved to {debugPath.EscapeMarkup()}[/]\n");
+                SessionFeed.SetNotice($"Error: {AgentErrorFormatter.ToUserMessage(ex)}");
                 // Keep the original task and any completed tool results. Transient
                 // failures are retried inside AgentClient; if those retries are
                 // exhausted, the user can continue without losing task context.
@@ -578,12 +596,14 @@ internal class AgentApp
                     {
                         case GoalVerdict.Met:
                             AnsiConsole.MarkupLine($"[green]✓ Goal achieved:[/] {goal.Condition.EscapeMarkup()}");
+                            SessionFeed.SetNotice($"Goal achieved: {evaluation.Reason}");
                             AnsiConsole.MarkupLine($"[dim]{evaluation.Reason.EscapeMarkup()}[/]\n");
                             pendingInput = queuedInput;
                             break;
 
                         case GoalVerdict.Impossible:
                             AnsiConsole.MarkupLine($"[yellow]Goal judged impossible:[/] {goal.Condition.EscapeMarkup()}");
+                            SessionFeed.SetNotice($"Goal judged impossible: {evaluation.Reason}");
                             AnsiConsole.MarkupLine($"[dim]{evaluation.Reason.EscapeMarkup()}[/]\n");
                             pendingInput = queuedInput;
                             break;
@@ -592,6 +612,7 @@ internal class AgentApp
                             AnsiConsole.MarkupLine($"[dim]Goal not yet met: {evaluation.Reason.EscapeMarkup()}[/]\n");
                             if (decision.PausedForNoProgress)
                             {
+                                SessionFeed.SetNotice("The goal is paused after three turns without progress. Send guidance to resume.");
                                 AnsiConsole.MarkupLine("[yellow]Goal auto-run paused after three turns without tool use or observable progress. The goal remains active; send guidance to resume.[/]\n");
                                 pendingInput = queuedInput;
                             }
@@ -615,6 +636,7 @@ internal class AgentApp
                 {
                     var debugPath = DebugLog.Save("goal-evaluator", ex, goal.Condition);
                     AnsiConsole.MarkupLine($"[yellow]Could not evaluate the goal:[/] {AgentErrorFormatter.ToUserMessage(ex).EscapeMarkup()}");
+                    SessionFeed.SetNotice($"Could not evaluate the goal: {AgentErrorFormatter.ToUserMessage(ex)}");
                     AnsiConsole.MarkupLine($"[dim]The goal remains active. Debug saved to {debugPath.EscapeMarkup()}[/]\n");
                     pendingInput = queuedInput;
                 }
@@ -931,6 +953,7 @@ internal class AgentApp
         table.AddRow("[bold]/context clear all[/]", "Clear chat history and stored context");
         table.AddRow("[bold]btw <comment>[/]", "While the agent is working, queue a steering comment for the next tool call");
         table.AddRow("[bold]<comment>[/]", "While the agent is working, interrupt and resume with a steering comment");
+        table.AddRow("[bold]/hub[/]", "Show the connection to your sif hub");
         table.AddRow("[bold]/vscode[/]", "Show detected VS Code terminal/editor context");
         table.AddRow("[bold]/debug[/]", "Show recent errors (saved to log, survives /clear)");
         table.AddRow("[bold]/debug latest[/]", "Show full details of the most recent error");
@@ -1899,7 +1922,7 @@ internal class AgentApp
 
         if (!force)
         {
-            AnsiConsole.MarkupLine("[yellow]This will uninstall the sif global tool and remove the companion VS Code extension.[/]");
+            AnsiConsole.MarkupLine("[yellow]This will uninstall the sif global tool and remove the companion VS Code extension and the hub service.[/]");
             if (removeConfig)
                 AnsiConsole.MarkupLine($"[yellow]It will also delete {AgentConfig.ConfigPath.EscapeMarkup()}.[/]");
 
@@ -1911,6 +1934,8 @@ internal class AgentApp
         }
 
         RemoveVscodeExtension();
+        if (HubService.IsInstalled)
+            await HubCli.RemoveServiceAsync();
 
         if (removeConfig)
             RemoveConfigFile();
@@ -1978,7 +2003,7 @@ internal class AgentApp
         }
     }
 
-    private static async Task<(int ExitCode, string Output, string Error)> RunProcessAsync(string fileName, string[] arguments)
+    internal static async Task<(int ExitCode, string Output, string Error)> RunProcessAsync(string fileName, string[] arguments)
     {
         var psi = new ProcessStartInfo
         {

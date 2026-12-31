@@ -1,0 +1,9 @@
+{
+  "name": "sif hub",
+  "short_name": "sif",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#0f181a",
+  "theme_color": "#0f181a",
+  "icons": [{ "src": "/icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any" }]
+}

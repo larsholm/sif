@@ -189,10 +189,11 @@ internal static class FileAccessPolicy
             ? new[] { "Allow once", "Deny" }
             : new[] { "Allow once", sessionChoice, "Deny" };
 
-        var choice = InteractivePrompt.Run(() => AnsiConsole.Prompt(
-            new SelectionPrompt<string>()
-                .Title($"Allow this {verb}?")
-                .AddChoices(choices)));
+        var choice = RemoteControl.Ask(
+            $"Allow this {verb}?",
+            $"{toolName} wants to {verb}: {path}\n{assessment.Reason}",
+            assessment.Protected ? [assessment.Reason!] : [],
+            choices);
 
         if (choice == "Deny")
             return false;

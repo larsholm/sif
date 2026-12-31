@@ -17,21 +17,21 @@ lastDtbSucceeded
 AssemblyName=sif-agent
 BaseIntermediateOutputPath=obj/
 BaseOutputPath=bin/
-DebugSymbols=false
+DebugSymbols=true
+EnableHotReloadInRuntimeConfigDevFile=true
 HotReloadBrowserToolsEnabled=false
-IntermediateOutputPath=obj/Release/net10.0/
+IntermediateOutputPath=obj/Debug/net10.0/
 MaxSupportedLangVersion=14.0
-MetadataUpdaterSupport=false
-Optimize=true
+Optimize=false
 OutputType=Exe
 ProjectAssetsFile=<PATH>obj/project.assets.json
 RootNamespace=sif.agent
-RunCommand=path:bin%2FRelease%2Fnet10.0%2Fsif-agent
+RunCommand=path:bin%2FDebug%2Fnet10.0%2Fsif-agent
 TargetFramework=net10.0
 TargetFrameworkIdentifier=.NETCoreApp
 TargetFrameworkVersion=v10.0
-TargetPath=<PATH>bin/Release/net10.0/sif-agent.dll
-TargetRefPath=<PATH>obj/Release/net10.0/ref/sif-agent.dll
+TargetPath=<PATH>bin/Debug/net10.0/sif-agent.dll
+TargetRefPath=<PATH>obj/Debug/net10.0/ref/sif-agent.dll
 TemporaryDependencyNodeTargetIdentifier=net10.0
 
 [commandLineArguments]
@@ -43,16 +43,16 @@ TemporaryDependencyNodeTargetIdentifier=net10.0
 /nostdlib+
 /errorreport:prompt
 /warn:10
-/define:TRACE;RELEASE;NET;NET10_0;NETCOREAPP;NET5_0_OR_GREATER;NET6_0_OR_GREATER;NET7_0_OR_GREATER;NET8_0_OR_GREATER;NET9_0_OR_GREATER;NET10_0_OR_GREATER;NETCOREAPP1_0_OR_GREATER;NETCOREAPP1_1_OR_GREATER;NETCOREAPP2_0_OR_GREATER;NETCOREAPP2_1_OR_GREATER;NETCOREAPP2_2_OR_GREATER;NETCOREAPP3_0_OR_GREATER;NETCOREAPP3_1_OR_GREATER
+/define:TRACE;DEBUG;NET;NET10_0;NETCOREAPP;NET5_0_OR_GREATER;NET6_0_OR_GREATER;NET7_0_OR_GREATER;NET8_0_OR_GREATER;NET9_0_OR_GREATER;NET10_0_OR_GREATER;NETCOREAPP1_0_OR_GREATER;NETCOREAPP1_1_OR_GREATER;NETCOREAPP2_0_OR_GREATER;NETCOREAPP2_1_OR_GREATER;NETCOREAPP2_2_OR_GREATER;NETCOREAPP3_0_OR_GREATER;NETCOREAPP3_1_OR_GREATER
 /highentropyva+
 /nullable:enable
 /features:"InterceptorsNamespaces=;Microsoft.Extensions.Validation.Generated"
-/debug-
+/debug+
 /debug:portable
 /filealign:512
-/optimize+
-/out:obj/Release/net10.0/sif-agent.dll
-/refout:obj/Release/net10.0/refint/sif-agent.dll
+/optimize-
+/out:obj/Debug/net10.0/sif-agent.dll
+/refout:obj/Debug/net10.0/refint/sif-agent.dll
 /target:exe
 /warnaserror-
 /utf8output
@@ -61,6 +61,15 @@ TemporaryDependencyNodeTargetIdentifier=net10.0
 /warnaserror+:NU1605,SYSLIB0011
 
 [sourceFiles]
+../sif.hub/Shared/
+ HubAddresses.cs
+  @link=Hub/Shared/HubAddresses.cs
+ HubFiles.cs
+  @link=Hub/Shared/HubFiles.cs
+ HubProtocol.cs
+  @link=Hub/Shared/HubProtocol.cs
+ HubSecrets.cs
+  @link=Hub/Shared/HubSecrets.cs
 Chat/
  ChatControls.cs
  ChatInputReader.cs
@@ -71,6 +80,15 @@ Cli/
  CliParser.cs
  ModelsCommand.cs
  SecureCommand.cs
+Hub/
+ HubCli.cs
+ HubClient.cs
+ HubDiscovery.cs
+ HubLink.cs
+ HubProgram.cs
+ HubService.cs
+ RemoteControl.cs
+ SessionFeed.cs
 Models/
  AgentConfig.cs
  ChatImage.cs
@@ -80,7 +98,7 @@ Models/
  ModelRequestSnapshot.cs
  ProviderConfig.cs
  ToolOutput.cs
-obj/Release/net10.0/
+obj/Debug/net10.0/
  .NETCoreApp,Version=v10.0.AssemblyAttributes.cs
  sif.agent.AssemblyInfo.cs
  sif.agent.GlobalUsings.g.cs
@@ -214,7 +232,7 @@ Microsoft.NETCore.App.Ref/System.Text.RegularExpressions.Generator.dll
 Microsoft.NET.Sdk/analyzers
 
 [analyzerConfigFiles]
-obj/Release/net10.0/sif.agent.GeneratedMSBuildEditorConfig.editorconfig
+obj/Debug/net10.0/sif.agent.GeneratedMSBuildEditorConfig.editorconfig
 
 [embeddedResources]
 ../sif.vscode/
@@ -223,6 +241,8 @@ obj/Release/net10.0/sif.agent.GeneratedMSBuildEditorConfig.editorconfig
  README.md
 
 [projectReferences]
+../sif.hub/sif.hub.csproj
+ @ReferenceOutputAssembly=false
 
 [capabilities]
 CrossPlatformExecutable

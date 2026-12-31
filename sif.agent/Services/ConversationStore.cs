@@ -85,6 +85,8 @@ internal sealed class ConversationStore
             WriteJsonAtomically(HistoryPath, messages);
             WriteJsonAtomically(MetadataPath, Session);
         }
+
+        SessionFeed.Publish(history, Session);
     }
 
     public void SetGoal(ConversationGoal? goal)
@@ -95,6 +97,7 @@ internal sealed class ConversationStore
             UpdatedAt = DateTimeOffset.UtcNow.ToString("O")
         };
         WriteMetadata();
+        SessionFeed.Publish(Session);
     }
 
     public void Close()

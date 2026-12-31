@@ -1,6 +1,7 @@
 using System.Text;
 using Spectre.Console;
 using sif.agent.Services;
+using sif.hub;
 
 namespace sif.agent;
 
@@ -97,6 +98,13 @@ internal static class ChatControls
         {
             try
             {
+                if (!InteractivePrompt.IsActive && RemoteControl.TryTakeCancel())
+                {
+                    AnsiConsole.MarkupLine("\n[dim]Cancelled from the hub...[/]");
+                    cts.Cancel();
+                    return;
+                }
+
                 if (!InteractivePrompt.IsActive && Console.KeyAvailable)
                 {
                     var key = Console.ReadKey(intercept: true);
@@ -144,6 +152,28 @@ internal static class ChatControls
         {
             try
             {
+                if (!InteractivePrompt.IsActive && RemoteControl.TryTakeTurnCommand(out var command))
+                {
+                    if (command.Type == HubCommand.Cancel)
+                    {
+                        AnsiConsole.MarkupLine("\n[dim]Cancelled from the hub...[/]");
+                        cts.Cancel();
+                        return null;
+                    }
+
+                    if (SteeringComment.TryParse(command.Text ?? "", out var remoteComment, out var defer))
+                    {
+                        AnsiConsole.MarkupLine($"\n[blue]steer>[/] {remoteComment.EscapeMarkup()} [dim](from the hub)[/]");
+                        if (!defer && command.Queue != true)
+                        {
+                            cts.Cancel();
+                            return remoteComment;
+                        }
+
+                        mailbox.Enqueue(remoteComment);
+                    }
+                }
+
                 if (!InteractivePrompt.IsActive && Console.KeyAvailable)
                 {
                     var key = Console.ReadKey(intercept: true);

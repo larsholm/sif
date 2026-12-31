@@ -57,6 +57,8 @@ internal static class CliParser
                 opts.ModelTimeoutSeconds = int.TryParse(arg["--model-timeout ".Length..].Trim(), out var timeout) ? timeout : null;
             else if (arg is "-n" or "--no-stream")
                 opts.NoStream = true;
+            else if (arg == "--no-hub")
+                opts.NoHub = true;
             else if (arg.StartsWith("-s="))
                 opts.SystemPrompt = arg[3..];
             else if (arg.StartsWith("--system="))

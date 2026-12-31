@@ -258,10 +258,12 @@ internal static partial class ShellCommandPolicy
             ? new[] { "Allow once", "Deny" }
             : new[] { "Allow once", "Allow for this session", "Allow always", "Deny" };
 
-        var choice = InteractivePrompt.Run(() => AnsiConsole.Prompt(
-            new SelectionPrompt<string>()
-                .Title("Allow this command?")
-                .AddChoices(choices)));
+        var choice = RemoteControl.Ask(
+            "Allow this command?",
+            command,
+            assessment.Warnings,
+            choices,
+            terminalOnly: "Allow always");
 
         if (choice == "Deny")
             return false;

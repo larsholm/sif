@@ -18,6 +18,7 @@ sif
 - **Fits long sessions into small context windows.** `sif` detects the model's context window where the server reports it and summarizes older history before it fills up. Large tool results are stored on disk, where the model can search them.
 - **Understands C#.** Roslyn tools find symbols and report compiler errors using your real solution and project files.
 - **Sees what you see in VS Code.** The companion extension shares your open file, cursor, selection, and debug console output.
+- **Goes with you.** The [hub](#hub) lists the chats running on all your machines on one web page, where you can follow them, steer them, and answer approvals from your phone.
 - **Checks shell commands before running them.** Every command in a line is checked, including those inside pipes, `$(...)`, and `sh -c`. Unknown commands need your approval, and destructive ones such as `git reset --hard` ask every time. File tools ask before touching anything outside your project.
 
 `sif` also supports [MCP servers](#mcp-servers), [skills](#skills), [model profiles](#models-and-profiles), and [resuming saved chats](#saved-chats).
@@ -30,7 +31,7 @@ You need the [.NET 10 or .NET 11 SDK](https://dotnet.microsoft.com/download) and
 dotnet tool install --global sif.agent   # install
 sif update                               # update
 sif vscode install                       # add the VS Code extension (optional)
-sif uninstall                            # remove sif and the extension
+sif uninstall                            # remove sif, the extension, and the hub service
 ```
 
 Once a day, `sif` checks where it was installed from for a newer version: nuget.org, or the GitHub branch for a source install. If it finds one, it offers to update and restart. `sif update` checks right away. Set `AGENT_UPDATE_CHECK_ENABLED=false` to turn the check off, or `AGENT_AUTO_UPDATE_ENABLED=true` to update without asking.
@@ -122,6 +123,7 @@ Chats are saved to `~/.sif/conversations/` as you go. If `sif` exits unexpectedl
 | `/sys <prompt>` | Change the system prompt |
 | `/context` | Show what was sent in the last model request |
 | `/context help` | List commands for inspecting and trimming context |
+| `/hub` | Show the connection to your [hub](#hub) |
 | `/vscode` | Show the detected editor context |
 | `/debug [latest\|list]` | Show recent errors |
 | `/help` | Show help |
@@ -206,6 +208,27 @@ Run `sif vscode install`, restart VS Code, and start `sif` in a new integrated t
 
 See the [extension README](https://github.com/larsholm/sif/blob/main/sif.vscode/README.md) for its commands and settings.
 
+## Hub
+
+The hub is a small web server on one of your machines. Every `sif` chat on the machines that have joined it shows up on its page, where you can read along, send messages, stop or steer the agent, and answer approval questions.
+
+```sh
+sif hub install   # on the machine that runs the hub: set a password, start it now and at boot
+sif hub pair      # there too: show a one-time command for another machine
+sif hub join      # on the other machine: find the hub on the local network and enter the code
+```
+
+Each machine joins once. New chats then report to the hub by themselves, and find it again on the local network if its address changes. Start `sif --no-hub` to keep a chat off it, or run `sif hub leave` to stop reporting from that machine.
+
+- **Which chats:** those open in a terminal. A chat that you have closed cannot be continued from the hub.
+- **Away from home:** use a VPN such as Tailscale instead of opening the port to the internet. `tailscale serve --bg https+insecure://localhost:7430` also gives the page a certificate that browsers trust.
+- **Firewall:** the hub uses port 7430, over TCP for connections and UDP to be found. With `ufw`, run `sudo ufw allow 7430`.
+- **From the page** you can use `/goal`, `/clear`, and `/compact`. Other commands, and "Allow always", are only available in the terminal.
+
+Whoever has the password can run commands on your machines through the agent, so choose a strong one. All connections are encrypted. Because the hub makes its own certificate, browsers show a warning the first time. Machines remember that certificate when they join, and never connect to a hub with another one.
+
+The hub needs the ASP.NET Core runtime, which comes with Microsoft's SDK but is a separate package on some Linux distributions (`aspnet-runtime` on Arch). `sif hub install` supports Linux with systemd and macOS. On Windows, keep `sif hub run` open instead; Windows machines can join any hub.
+
 ## MCP Servers
 
 To save context, the model first sees only the name and a short description of each MCP tool. It gets the full parameters of a tool when it enables that tool.
@@ -276,11 +299,13 @@ Other flags:
 | `-p`, `--profile` | Start a chat with a saved profile and make it the active one |
 | `-s`, `--system` | Set the system prompt |
 | `-n`, `--no-stream` | Wait for the complete response instead of streaming it |
+| `--no-hub` | Do not report this chat to the [hub](#hub) |
 
 ## Development
 
 ```sh
 dotnet test sif.agent.tests/sif.agent.tests.csproj
+dotnet run --project sif.agent -- hub run --port 7431   # try the hub from your checkout
 ./sif.agent/build.sh install   # build and install your checkout on Linux or macOS
 ```
 

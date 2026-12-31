@@ -33,7 +33,8 @@ public sealed class SkillStoreTests
     [Fact]
     public void AllowReadingCoversTheSkillFolderOrSingleFileOnly()
     {
-        var root = Path.Combine(AppContext.BaseDirectory, "skills-" + Guid.NewGuid().ToString("N"));
+        // Outside the repository, which other tests allow reading for the whole test run.
+        var root = Path.Combine(Path.GetPathRoot(AppContext.BaseDirectory)!, "skills-" + Guid.NewGuid().ToString("N"));
         SkillStore.AllowReading(
         [
             new("folder", Path.Combine(root, "folder", "SKILL.md"), "text"),

@@ -17,6 +17,8 @@
 
   <ItemGroup>
     <ProjectReference Include="../sif.agent/sif.agent.csproj" />
+    <!-- Both programs compile the shared protocol code, so the hub's copy needs its own alias. -->
+    <ProjectReference Include="../sif.hub/sif.hub.csproj" Aliases="hub" />
   </ItemGroup>
 
 </Project>
