@@ -208,7 +208,7 @@ Run `sif vscode install`, restart VS Code, and start `sif` in a new integrated t
 
 See the [extension README](https://github.com/larsholm/sif/blob/main/sif.vscode/README.md) for its commands and settings.
 
-## Hub
+## Hub (Optional)
 
 The hub is a small web server on one of your machines. Every `sif` chat on the machines that have joined it shows up on its page, where you can read along, send messages, stop or steer the agent, and answer approval questions.
 
