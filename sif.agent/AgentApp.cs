@@ -50,6 +50,11 @@ internal class AgentApp
                 ShowHelp();
                 return 0;
             }
+            if (arg == "--version")
+            {
+                Console.WriteLine(InstallInfo.FromAssembly().Describe());
+                return 0;
+            }
             if (arg.StartsWith("-m=")) continue;
             if (arg.StartsWith("-u=")) continue;
             if (arg.StartsWith("-k=")) continue;
@@ -130,6 +135,7 @@ internal class AgentApp
         AnsiConsole.WriteLine("  --no-hub               Do not report this chat to the hub");
         AnsiConsole.WriteLine("  --tools <list>         Enable tools: bash,edit,read,write,sleep,serve,context,roslyn (comma-separated)");
         AnsiConsole.WriteLine("  --thinking <true|false> Enable model thinking/reasoning");
+        AnsiConsole.WriteLine("  --version              Show the installed version and exit");
         AnsiConsole.WriteLine();
         AnsiConsole.WriteLine("Environment variables:");
         AnsiConsole.WriteLine("  AGENT_BASE_URL  - OpenAI-compatible API base URL");
@@ -149,6 +155,14 @@ internal class AgentApp
 
     private async Task<int> RunChat(string[] args)
     {
+        // The line editor reads single keys, which needs a real console.
+        if (Console.IsInputRedirected)
+        {
+            AnsiConsole.MarkupLine("[yellow]Error:[/] A chat requires an interactive terminal.");
+            AnsiConsole.MarkupLine("[dim]Use `sif complete` to run a prompt from a script or a pipe.[/]");
+            return 1;
+        }
+
         var opts = CliParser.ParseArgs(args);
         if (ShouldRunFirstLaunchSetup(opts))
             await RunSetupWizard(firstLaunch: true);
@@ -1717,6 +1731,8 @@ internal class AgentApp
         {
             var source = explicitSource ?? ResolveUpdateSource(config);
             var target = install with { Origin = InstallInfo.NuGetOrigin };
+            if (ReportBlockingSessions())
+                return 1;
             if (!Approve($"Run dotnet tool update using {(source ?? "the default sources").EscapeMarkup()}?"))
                 return 0;
             return StartUpdateAndExit(target, source);
@@ -1732,9 +1748,28 @@ internal class AgentApp
         }
 
         AnsiConsole.MarkupLine($"[yellow]sif {update.LatestDisplay.EscapeMarkup()} is available.[/]");
+        if (ReportBlockingSessions())
+            return 1;
         if (!Approve("Update now?"))
             return 0;
         return StartUpdateAndExit(install, ResolveUpdateSource(config));
+    }
+
+    /// <summary>Lists other sif processes that would make the update fail. Returns false if there are none.</summary>
+    private static bool ReportBlockingSessions()
+    {
+        var sessions = UpdateChecker.FindBlockingSessions();
+        if (sessions.Count == 0)
+            return false;
+
+        AnsiConsole.MarkupLine("[yellow]sif cannot be updated while it is also running elsewhere:[/]");
+        foreach (var session in sessions)
+        {
+            var started = session.StartedAt is { } time ? $", started {time:g}" : "";
+            AnsiConsole.MarkupLine($"  process {session.ProcessId}{started.EscapeMarkup()}");
+        }
+        AnsiConsole.MarkupLine("[dim]Close those chats, and any `sif hub run`, then run 'sif update'.[/]");
+        return true;
     }
 
     /// <summary>
@@ -1757,6 +1792,13 @@ internal class AgentApp
         AnsiConsole.MarkupLine(
             $"[yellow]A newer sif is available from {DescribeOrigin(install).EscapeMarkup()}:[/] " +
             $"{update.LatestDisplay.EscapeMarkup()} [dim](installed {install.Describe().EscapeMarkup()})[/]");
+
+        // Exiting for an update that cannot succeed would only cost the user this chat.
+        if (ReportBlockingSessions())
+        {
+            AnsiConsole.WriteLine();
+            return false;
+        }
 
         if (!config.AutoUpdateEnabled &&
             !AnsiConsole.Prompt(new ConfirmationPrompt("Update now? sif will exit and reinstall") { DefaultValue = false }))

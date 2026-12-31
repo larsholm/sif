@@ -34,7 +34,7 @@ sif vscode install                       # add the VS Code extension (optional)
 sif uninstall                            # remove sif, the extension, and the hub service
 ```
 
-Once a day, `sif` checks where it was installed from for a newer version: nuget.org, or the GitHub branch for a source install. If it finds one, it offers to update and restart. `sif update` checks right away. Set `AGENT_UPDATE_CHECK_ENABLED=false` to turn the check off, or `AGENT_AUTO_UPDATE_ENABLED=true` to update without asking.
+Once a day, `sif` checks where it was installed from for a newer version: nuget.org, or the GitHub branch for a source install. If it finds one, it offers to update and restart. `sif update` checks right away. On Windows, close other `sif` windows first, because files in use cannot be replaced. Set `AGENT_UPDATE_CHECK_ENABLED=false` to turn the check off, or `AGENT_AUTO_UPDATE_ENABLED=true` to update without asking.
 
 The first time you run `sif`, a setup wizard asks for your endpoint, model, and tools. Run `sif setup` to change them later.
 
@@ -300,6 +300,7 @@ Other flags:
 | `-s`, `--system` | Set the system prompt |
 | `-n`, `--no-stream` | Wait for the complete response instead of streaming it |
 | `--no-hub` | Do not report this chat to the [hub](#hub) |
+| `--version` | Show the installed version and exit |
 
 ## Development
 

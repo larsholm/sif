@@ -64,6 +64,32 @@ public sealed class UpdateCheckerTests
     }
 
     [Fact]
+    public void FindsProcessesStartedFromTheSameExecutable()
+    {
+        var found = UpdateChecker.FindOtherProcesses(Environment.ProcessPath!, ownProcessId: -1);
+
+        Assert.Contains(found, p => p.ProcessId == Environment.ProcessId && p.StartedAt is not null);
+    }
+
+    [Fact]
+    public void IgnoresOwnProcess()
+    {
+        var found = UpdateChecker.FindOtherProcesses(Environment.ProcessPath!, Environment.ProcessId);
+
+        Assert.DoesNotContain(found, p => p.ProcessId == Environment.ProcessId);
+    }
+
+    [Fact]
+    public void IgnoresSameNamedProcessFromAnotherFolder()
+    {
+        var elsewhere = Path.Combine(Path.GetTempPath(), "elsewhere", Path.GetFileName(Environment.ProcessPath!));
+
+        var found = UpdateChecker.FindOtherProcesses(elsewhere, ownProcessId: -1);
+
+        Assert.DoesNotContain(found, p => p.ProcessId == Environment.ProcessId);
+    }
+
+    [Fact]
     public void DeveloperBuildHasNoOrigin()
     {
         // Use the test assembly: it never carries SifInstallOrigin metadata,

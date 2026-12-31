@@ -53,6 +53,9 @@ internal sealed record InstallInfo(string? Origin, string Version, string? Repo,
 
 internal sealed record UpdateAvailability(string LatestDisplay, string LatestId);
 
+/// <summary>A running sif process. The start time is null when the process cannot be inspected.</summary>
+internal sealed record RunningSif(int ProcessId, DateTime? StartedAt);
+
 /// <summary>
 /// Checks the install origin for a newer build and applies updates.
 /// </summary>
@@ -187,6 +190,71 @@ internal static class UpdateChecker
         owner = match.Groups[1].Value;
         repo = match.Groups[2].Value;
         return true;
+    }
+
+    private static string GlobalToolPath
+    {
+        get
+        {
+            var home = Environment.GetEnvironmentVariable("DOTNET_CLI_HOME") is { Length: > 0 } cliHome
+                ? cliHome
+                : Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+            return Path.Combine(home, ".dotnet", "tools", "sif.exe");
+        }
+    }
+
+    /// <summary>
+    /// Other running copies of the installed tool, including a hub started with
+    /// `sif hub run`. Only Windows refuses to replace files that are in use, so
+    /// the list is empty elsewhere.
+    /// </summary>
+    public static IReadOnlyList<RunningSif> FindBlockingSessions()
+        => OperatingSystem.IsWindows() ? FindOtherProcesses(GlobalToolPath, Environment.ProcessId) : [];
+
+    internal static IReadOnlyList<RunningSif> FindOtherProcesses(string executablePath, int ownProcessId)
+    {
+        using var self = Process.GetCurrentProcess();
+        var found = new List<RunningSif>();
+        foreach (var process in Process.GetProcessesByName(Path.GetFileNameWithoutExtension(executablePath)))
+        {
+            using (process)
+            {
+                try
+                {
+                    if (process.Id == ownProcessId)
+                        continue;
+
+                    if (TryGetExecutablePath(process) is { } path)
+                    {
+                        if (string.Equals(path, Path.GetFullPath(executablePath), StringComparison.OrdinalIgnoreCase))
+                            found.Add(new RunningSif(process.Id, process.StartTime));
+                    }
+                    else if (process.SessionId == self.SessionId)
+                    {
+                        // Unreadable but on this desktop: most likely sif in an elevated terminal.
+                        found.Add(new RunningSif(process.Id, null));
+                    }
+                }
+                catch (Exception ex) when (ex is InvalidOperationException or System.ComponentModel.Win32Exception)
+                {
+                    // It exited while we were looking, so it no longer holds any files.
+                }
+            }
+        }
+
+        return found;
+    }
+
+    private static string? TryGetExecutablePath(Process process)
+    {
+        try
+        {
+            return process.MainModule?.FileName;
+        }
+        catch (System.ComponentModel.Win32Exception)
+        {
+            return null;
+        }
     }
 
     /// <summary>
