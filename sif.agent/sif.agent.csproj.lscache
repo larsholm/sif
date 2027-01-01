@@ -1,4 +1,4 @@
-version=2.2
+version=2.4
 
 # This file caches language service data to improve the performance of C# Dev Kit.
 # It is not intended for manual editing. It can safely be deleted and will be
@@ -17,7 +17,12 @@ lastDtbSucceeded
 AssemblyName=sif-agent
 BaseIntermediateOutputPath=obj/
 BaseOutputPath=bin/
+DebugSymbols=true
+EnableHotReloadInRuntimeConfigDevFile=true
+HotReloadBrowserToolsEnabled=false
+IntermediateOutputPath=obj/Debug/net10.0/
 MaxSupportedLangVersion=14.0
+Optimize=false
 OutputType=Exe
 ProjectAssetsFile=<PATH>obj/project.assets.json
 RootNamespace=sif.agent
@@ -109,6 +114,16 @@ Program.cs
 
 [frameworkPacks]
 Microsoft.NETCore.App.Ref
+
+[frameworkAnalyzerReferences]
+interceptorsNamespaces=Microsoft.Extensions.Validation.Generated
+frameworkPacks=Microsoft.NETCore.App.Ref
+Microsoft.NETCore.App.Ref/Microsoft.Interop.ComInterfaceGenerator.dll
+Microsoft.NETCore.App.Ref/Microsoft.Interop.JavaScript.JSImportGenerator.dll
+Microsoft.NETCore.App.Ref/Microsoft.Interop.LibraryImportGenerator.dll
+Microsoft.NETCore.App.Ref/Microsoft.Interop.SourceGeneration.dll
+Microsoft.NETCore.App.Ref/System.Text.Json.SourceGeneration.dll
+Microsoft.NETCore.App.Ref/System.Text.RegularExpressions.Generator.dll
 
 [metadataReferences]
 <NUGET>/
