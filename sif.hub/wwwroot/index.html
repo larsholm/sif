@@ -1,0 +1,87 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
+  <meta name="theme-color" content="#e9f0f0" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#0f181a" media="(prefers-color-scheme: dark)">
+  <title>sif hub</title>
+  <link rel="icon" href="/icon.svg" type="image/svg+xml">
+  <link rel="manifest" href="/manifest.webmanifest">
+  <link rel="stylesheet" href="/app.css">
+</head>
+<body>
+  <main id="login" hidden>
+    <form id="login-form">
+      <img src="/icon.svg" alt="" width="72" height="72">
+      <h1>sif hub</h1>
+      <input type="text" name="username" value="sif" autocomplete="username" hidden>
+      <label for="password">Password</label>
+      <input id="password" type="password" autocomplete="current-password" required>
+      <button class="primary">Log in</button>
+      <p id="login-error" class="error" role="alert"></p>
+    </form>
+  </main>
+
+  <div id="app" hidden>
+    <nav id="overview" aria-label="Sessions">
+      <header>
+        <h1 id="hub-name">sif hub</h1>
+        <a href="#/machines">Machines</a>
+        <button id="logout" class="quiet">Log out</button>
+      </header>
+      <p id="connection" role="status" hidden>Reconnecting to the hub…</p>
+      <div id="sessions"></div>
+    </nav>
+
+    <main id="detail">
+      <section id="empty"><p>Choose a session to follow it here.</p></section>
+
+      <section id="session" hidden>
+        <header>
+          <a href="#/" class="back" aria-label="Back to sessions">‹</a>
+          <div class="heading">
+            <h2 id="session-title"></h2>
+            <p id="session-meta"></p>
+          </div>
+          <span id="session-status" class="status"></span>
+        </header>
+        <div id="scroller">
+          <div id="transcript"></div>
+          <div id="live" hidden></div>
+        </div>
+        <footer>
+          <div id="approval" role="alertdialog" aria-labelledby="approval-title" hidden></div>
+          <p id="notice" role="status" hidden></p>
+          <form id="composer">
+            <textarea id="message" rows="1" maxlength="20000" aria-label="Message"></textarea>
+            <div class="actions">
+              <button type="button" id="stop" class="quiet" hidden>Stop</button>
+              <button type="button" id="interrupt" hidden>Interrupt</button>
+              <button id="send" class="primary">Send</button>
+            </div>
+          </form>
+        </footer>
+      </section>
+
+      <section id="machines" hidden>
+        <header>
+          <a href="#/" class="back" aria-label="Back to sessions">‹</a>
+          <div class="heading"><h2>Machines</h2></div>
+        </header>
+        <div class="page">
+          <p>Every sif chat on these machines shows up here.</p>
+          <ul id="machine-list"></ul>
+          <button id="pair" class="primary">Add a machine</button>
+          <div id="pairing" hidden>
+            <p>Run this on the new machine within 10 minutes. It works once.</p>
+            <pre id="pairing-command"></pre>
+          </div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <script src="/app.js" type="module"></script>
+</body>
+</html>

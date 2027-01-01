@@ -1,4 +1,4 @@
-version=2.4
+version=2.6
 
 # This file caches language service data to improve the performance of C# Dev Kit.
 # It is not intended for manual editing. It can safely be deleted and will be
@@ -27,6 +27,8 @@ Optimize=false
 OutputType=Exe
 ProjectAssetsFile=<PATH>obj/project.assets.json
 RootNamespace=sif.agent.tests
+RunArguments=exec "bin%2FDebug%2Fnet10.0%2Fsif.agent.tests.dll"
+RunCommand=dotnet
 TargetFramework=net10.0
 TargetFrameworkIdentifier=.NETCoreApp
 TargetFrameworkVersion=v10.0
@@ -69,27 +71,52 @@ obj/Debug/net10.0/
 AgentClientIntegrationTests.cs
 AssemblyInfo.cs
 BracketedPasteBufferTests.cs
+ChatInputReaderTests.cs
 ChatResponseParsingThinkingTests.cs
+CompactionStatsTests.cs
 ConversationTitleTests.cs
 DefaultProfileLiveIntegrationTests.cs
+FileAccessPolicyTests.cs
 GeneralBehaviorTests.cs
 GoalEvaluatorTests.cs
 HistoryCompactorTests.cs
 HostCapabilitiesTests.cs
+HubServerTests.cs
+HubSessionTests.cs
+ImageSupportTests.cs
 ModelCatalogTests.cs
+ModelContextTests.cs
+ReadToolTests.cs
+ShellCommandPolicyTests.cs
+SkillStoreTests.cs
 SteeringCommentTests.cs
 StreamingLoopDetectorTests.cs
+StreamingProgressTests.cs
 TerminalInputClassifierTests.cs
 TerminalInputLayoutTests.cs
 ThinkingTagStreamParserTests.cs
+ToolCallDisplayTests.cs
+ToolCallHistoryTests.cs
+ToolLoopDetectorTests.cs
 ToolRegistryArgumentTests.cs
+UpdateCheckerTests.cs
+VscodeContextTests.cs
+WindowsCredentialStoreTests.cs
 
 [frameworkPacks]
+Microsoft.AspNetCore.App.Ref
 Microsoft.NETCore.App.Ref
 
 [frameworkAnalyzerReferences]
 interceptorsNamespaces=Microsoft.Extensions.Validation.Generated
-frameworkPacks=Microsoft.NETCore.App.Ref
+frameworkPacks=Microsoft.AspNetCore.App.Ref;Microsoft.NETCore.App.Ref
+Microsoft.AspNetCore.App.Ref/Microsoft.AspNetCore.App.Analyzers.dll
+Microsoft.AspNetCore.App.Ref/Microsoft.AspNetCore.App.CodeFixes.dll
+Microsoft.AspNetCore.App.Ref/Microsoft.AspNetCore.App.SourceGenerators.dll
+Microsoft.AspNetCore.App.Ref/Microsoft.AspNetCore.Components.Analyzers.dll
+Microsoft.AspNetCore.App.Ref/Microsoft.Extensions.Logging.Generators.dll
+Microsoft.AspNetCore.App.Ref/Microsoft.Extensions.Options.SourceGeneration.dll
+Microsoft.AspNetCore.App.Ref/Microsoft.Extensions.Validation.ValidationsGenerator.dll
 Microsoft.NETCore.App.Ref/Microsoft.Interop.ComInterfaceGenerator.dll
 Microsoft.NETCore.App.Ref/Microsoft.Interop.JavaScript.JSImportGenerator.dll
 Microsoft.NETCore.App.Ref/Microsoft.Interop.LibraryImportGenerator.dll
@@ -98,7 +125,10 @@ Microsoft.NETCore.App.Ref/System.Text.Json.SourceGeneration.dll
 Microsoft.NETCore.App.Ref/System.Text.RegularExpressions.Generator.dll
 
 [metadataReferences]
-../sif.agent/obj/Debug/net10.0/ref/sif-agent.dll
+../
+ sif.agent/obj/Debug/net10.0/ref/sif-agent.dll
+ sif.hub/obj/Debug/net10.0/ref/sif-hub.dll
+  @aliases=hub
 <NUGET>/
  boxofyellow.consolemarkdownrenderer/0.9.0/lib/net8.0/ConsoleMarkdownRenderer.dll
  markdig/1.1.3/lib/net10.0/Markdig.dll
@@ -112,27 +142,6 @@ Microsoft.NETCore.App.Ref/System.Text.RegularExpressions.Generator.dll
   Microsoft.CodeAnalysis.Workspaces.MSBuild.dll
  microsoft.codecoverage/18.0.1/lib/net8.0/Microsoft.VisualStudio.CodeCoverage.Shim.dll
  microsoft.extensions.ai.abstractions/10.5.2/lib/net10.0/Microsoft.Extensions.AI.Abstractions.dll
- microsoft.extensions.caching.abstractions/10.0.7/lib/net10.0/Microsoft.Extensions.Caching.Abstractions.dll
- microsoft.extensions.configuration.abstractions/10.0.8/lib/net10.0/Microsoft.Extensions.Configuration.Abstractions.dll
- microsoft.extensions.configuration.binder/10.0.7/lib/net10.0/Microsoft.Extensions.Configuration.Binder.dll
- microsoft.extensions.configuration.environmentvariables/10.0.8/lib/net10.0/Microsoft.Extensions.Configuration.EnvironmentVariables.dll
- microsoft.extensions.configuration.fileextensions/10.0.8/lib/net10.0/Microsoft.Extensions.Configuration.FileExtensions.dll
- microsoft.extensions.configuration.json/10.0.8/lib/net10.0/Microsoft.Extensions.Configuration.Json.dll
- microsoft.extensions.configuration/10.0.8/lib/net10.0/Microsoft.Extensions.Configuration.dll
- microsoft.extensions.dependencyinjection.abstractions/10.0.7/lib/net10.0/Microsoft.Extensions.DependencyInjection.Abstractions.dll
- microsoft.extensions.dependencyinjection/10.0.7/lib/net10.0/Microsoft.Extensions.DependencyInjection.dll
- microsoft.extensions.diagnostics.abstractions/10.0.7/lib/net10.0/Microsoft.Extensions.Diagnostics.Abstractions.dll
- microsoft.extensions.diagnostics/10.0.7/lib/net10.0/Microsoft.Extensions.Diagnostics.dll
- microsoft.extensions.fileproviders.abstractions/10.0.8/lib/net10.0/Microsoft.Extensions.FileProviders.Abstractions.dll
- microsoft.extensions.fileproviders.physical/10.0.8/lib/net10.0/Microsoft.Extensions.FileProviders.Physical.dll
- microsoft.extensions.filesystemglobbing/10.0.8/lib/net10.0/Microsoft.Extensions.FileSystemGlobbing.dll
- microsoft.extensions.hosting.abstractions/10.0.7/lib/net10.0/Microsoft.Extensions.Hosting.Abstractions.dll
- microsoft.extensions.http/10.0.7/lib/net10.0/Microsoft.Extensions.Http.dll
- microsoft.extensions.logging.abstractions/10.0.7/lib/net10.0/Microsoft.Extensions.Logging.Abstractions.dll
- microsoft.extensions.logging/10.0.7/lib/net10.0/Microsoft.Extensions.Logging.dll
- microsoft.extensions.options.configurationextensions/10.0.7/lib/net10.0/Microsoft.Extensions.Options.ConfigurationExtensions.dll
- microsoft.extensions.options/10.0.7/lib/net10.0/Microsoft.Extensions.Options.dll
- microsoft.extensions.primitives/10.0.8/lib/net10.0/Microsoft.Extensions.Primitives.dll
  microsoft.testplatform.testhost/18.0.1/lib/net8.0/
   Microsoft.TestPlatform.CommunicationUtilities.dll
   Microsoft.TestPlatform.CoreUtilities.dll
@@ -172,8 +181,6 @@ Microsoft.NETCore.App.Ref/System.Text.RegularExpressions.Generator.dll
  microsoft.codeanalysis.analyzers/5.3.0-2.25625.1/analyzers/dotnet/cs/
   Microsoft.CodeAnalysis.Analyzers.dll
   Microsoft.CodeAnalysis.CSharp.Analyzers.dll
- microsoft.extensions.logging.abstractions/10.0.7/analyzers/dotnet/roslyn4.4/cs/Microsoft.Extensions.Logging.Generators.dll
- microsoft.extensions.options/10.0.7/analyzers/dotnet/roslyn4.4/cs/Microsoft.Extensions.Options.SourceGeneration.dll
  modelcontextprotocol.core/1.3.0/analyzers/dotnet/cs/ModelContextProtocol.Analyzers.dll
  system.clientmodel/1.10.0/analyzers/dotnet/cs/System.ClientModel.SourceGeneration.dll
  xunit.analyzers/1.18.0/analyzers/dotnet/cs/
@@ -187,7 +194,9 @@ Microsoft.NET.Sdk/analyzers
 obj/Debug/net10.0/sif.agent.tests.GeneratedMSBuildEditorConfig.editorconfig
 
 [projectReferences]
-../sif.agent/sif.agent.csproj
+../
+ sif.agent/sif.agent.csproj
+ sif.hub/sif.hub.csproj
 
 [capabilities]
 CrossPlatformExecutable

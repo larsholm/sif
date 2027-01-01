@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Globalization;
 using System.Text.Json;
 using sif.agent;
 using sif.agent.Services;
@@ -17,6 +18,26 @@ public sealed class GeneralBehaviorTests
         int expected)
     {
         Assert.Equal(expected, AgentApp.CalculateAutomaticCompactionThreshold(modelContextLength));
+    }
+
+    [Theory]
+    [InlineData("/c", "/clear")]
+    [InlineData("/C", "/clear")]
+    [InlineData("/co", "/compact")]
+    [InlineData("/q", "/quit")]
+    [InlineData("/clear", "/clear")]
+    [InlineData("/zzz", "/zzz")]
+    [InlineData("/goal c", "/goal c")]
+    [InlineData("hello", "hello")]
+    public void EnterOnPartialSlashCommandRunsFirstSuggestion(string typed, string expected)
+    {
+        Assert.Equal(expected, ChatInputReader.ResolveSlashSubmission(typed));
+    }
+
+    [Fact]
+    public void EnterOnPartialSlashCommandRunsHighlightedSuggestion()
+    {
+        Assert.Equal("/compact", ChatInputReader.ResolveSlashSubmission("/c", suggestionIndex: 1));
     }
 
     [Fact]
@@ -392,6 +413,7 @@ public sealed class GeneralBehaviorTests
         [
             "Tools",
             "ShellAllowedCommands",
+            "UpdateCheckEnabled",
             "AutoUpdateEnabled",
             "AutoUpdateSource",
             "LoopDetectedMessage",
@@ -409,6 +431,7 @@ public sealed class GeneralBehaviorTests
             AgentConfig.CreateDefaultTools(),
             root.GetProperty("Tools").EnumerateArray().Select(item => item.GetString()));
         Assert.Empty(root.GetProperty("ShellAllowedCommands").EnumerateArray());
+        Assert.True(root.GetProperty("UpdateCheckEnabled").GetBoolean());
         Assert.False(root.GetProperty("AutoUpdateEnabled").GetBoolean());
         Assert.Equal(AgentConfig.DefaultLoopDetectedMessage, root.GetProperty("LoopDetectedMessage").GetString());
         Assert.Equal(AgentConfig.DefaultCompactionThreshold, root.GetProperty("CompactionThreshold").GetInt32());
@@ -524,6 +547,28 @@ public sealed class GeneralBehaviorTests
 
         Assert.Equal(240, opts.ModelTimeoutSeconds);
         Assert.Equal(300, aliasOpts.ModelTimeoutSeconds);
+    }
+
+    [Fact]
+    public void CliParserReadsTemperatureIndependentOfCulture()
+    {
+        var original = CultureInfo.CurrentCulture;
+        try
+        {
+            // da-DK uses ',' as decimal and '.' as group separator, so "0.7" would parse as 7.
+            CultureInfo.CurrentCulture = new CultureInfo("da-DK");
+
+            Assert.Equal(0.7f, CliParser.ParseArgs(["-t", "0.7"]).Temperature);
+            Assert.Equal(0.7f, CliParser.ParseArgs(["--temperature", "0.7"]).Temperature);
+            Assert.Equal(1.5f, CliParser.ParseArgs(["-t=1.5"]).Temperature);
+            Assert.Equal(0.25f, CliParser.ParseArgs(["--temperature=0.25"]).Temperature);
+            Assert.Equal(1f, CliParser.ParseArgs(["-t", "1"]).Temperature);
+            Assert.Null(CliParser.ParseArgs(["-t", "warm"]).Temperature);
+        }
+        finally
+        {
+            CultureInfo.CurrentCulture = original;
+        }
     }
 
     [Fact]

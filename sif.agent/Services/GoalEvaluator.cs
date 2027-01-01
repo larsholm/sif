@@ -97,8 +97,9 @@ internal sealed class GoalEvaluator
             if (message.Role.Equals("system", StringComparison.OrdinalIgnoreCase))
                 continue;
 
-            var content = TruncateMessage(message.Content);
-            omitted |= message.Content.Length > MaximumMessageCharacters;
+            var text = message.ContentWithToolCalls();
+            var content = TruncateMessage(text);
+            omitted |= text.Length > MaximumMessageCharacters;
             var formatted = $"[{message.Role}]\n{content}";
             if (selected.Count > 0 && selectedCharacters + formatted.Length > MaximumEvidenceCharacters)
             {

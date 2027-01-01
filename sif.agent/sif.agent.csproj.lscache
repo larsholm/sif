@@ -1,4 +1,4 @@
-version=2.4
+version=2.6
 
 # This file caches language service data to improve the performance of C# Dev Kit.
 # It is not intended for manual editing. It can safely be deleted and will be
@@ -26,6 +26,7 @@ Optimize=false
 OutputType=Exe
 ProjectAssetsFile=<PATH>obj/project.assets.json
 RootNamespace=sif.agent
+RunCommand=path:bin%2FDebug%2Fnet10.0%2Fsif-agent
 TargetFramework=net10.0
 TargetFrameworkIdentifier=.NETCoreApp
 TargetFrameworkVersion=v10.0
@@ -60,16 +61,43 @@ TemporaryDependencyNodeTargetIdentifier=net10.0
 /warnaserror+:NU1605,SYSLIB0011
 
 [sourceFiles]
+../sif.hub/Shared/
+ HubAddresses.cs
+  @link=Hub/Shared/HubAddresses.cs
+ HubFiles.cs
+  @link=Hub/Shared/HubFiles.cs
+ HubProtocol.cs
+  @link=Hub/Shared/HubProtocol.cs
+ HubSecrets.cs
+  @link=Hub/Shared/HubSecrets.cs
+Chat/
+ ChatControls.cs
+ ChatInputReader.cs
+ ImageAttachments.cs
+ ResumePicker.cs
 Cli/
  CliArgs.cs
  CliParser.cs
+ ModelsCommand.cs
+ SecureCommand.cs
+Hub/
+ HubCli.cs
+ HubClient.cs
+ HubDiscovery.cs
+ HubLink.cs
+ HubProgram.cs
+ HubService.cs
+ RemoteControl.cs
+ SessionFeed.cs
 Models/
  AgentConfig.cs
+ ChatImage.cs
  ChatMessage.cs
  ConversationGoal.cs
  ModelProfile.cs
  ModelRequestSnapshot.cs
  ProviderConfig.cs
+ ToolOutput.cs
 obj/Debug/net10.0/
  .NETCoreApp,Version=v10.0.AssemblyAttributes.cs
  sif.agent.AssemblyInfo.cs
@@ -80,14 +108,18 @@ Services/
  AgentErrorFormatter.cs
  BracketedPasteBuffer.cs
  ChatResponseParsing.cs
+ CompactionStats.cs
  ContextStore.cs
  ConversationStore.cs
  DebugLog.cs
  ExecutableLocator.cs
+ FileAccessPolicy.cs
  GoalEvaluator.cs
  GoalLoop.cs
  HistoryCompactor.cs
  HostCapabilities.cs
+ ImageFiles.cs
+ InteractivePrompt.cs
  JsonArgs.cs
  McpService.cs
  ModelCatalogService.cs
@@ -97,16 +129,23 @@ Services/
  OpenAICompatibleStreaming.cs
  RemoveAuthorizationPolicy.cs
  SecureCredentialStore.cs
+ ShellCommandParser.cs
  ShellCommandPolicy.cs
  SkillStore.cs
  SteeringComment.cs
  StreamingLoopDetector.cs
+ StreamingProgress.cs
  TerminalInputClassifier.cs
  TerminalInputLayout.cs
  ThinkingTagStreamParser.cs
+ ToolArgumentNames.cs
+ ToolCallDisplay.cs
+ ToolCallHistory.cs
+ ToolLoopDetector.cs
  ToolRegistry.cs
  ToolSchemas.cs
  UiService.cs
+ UpdateChecker.cs
  VscodeContext.cs
 AgentApp.cs
 ContextCommandHandler.cs
@@ -202,6 +241,8 @@ obj/Debug/net10.0/sif.agent.GeneratedMSBuildEditorConfig.editorconfig
  README.md
 
 [projectReferences]
+../sif.hub/sif.hub.csproj
+ @ReferenceOutputAssembly=false
 
 [capabilities]
 CrossPlatformExecutable

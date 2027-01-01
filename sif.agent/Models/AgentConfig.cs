@@ -34,7 +34,12 @@ internal class AgentConfig
     /// </summary>
     public bool UseSecureApiKeyStorage { get; set; }
     /// <summary>
-    /// If true, the app checks for tool updates on startup and offers to install them.
+    /// If true, chat checks the install origin (nuget.org or the GitHub source
+    /// it was built from) for a newer version at most once a day and offers to update.
+    /// </summary>
+    public bool UpdateCheckEnabled { get; set; } = true;
+    /// <summary>
+    /// If true, an update found by the startup check is installed without asking.
     /// </summary>
     public bool AutoUpdateEnabled { get; set; }
     /// <summary>
@@ -147,6 +152,7 @@ internal class AgentConfig
                     config.CompactionThreshold = loaded.CompactionThreshold;
                     config.CompactionThresholdConfigured = loaded.CompactionThreshold != DefaultCompactionThreshold;
                     config.UseSecureApiKeyStorage = loaded.UseSecureApiKeyStorage;
+                    config.UpdateCheckEnabled = loaded.UpdateCheckEnabled;
                     config.AutoUpdateEnabled = loaded.AutoUpdateEnabled;
                     config.AutoUpdateSource = loaded.AutoUpdateSource;
                     config.McpServers = loaded.McpServers ?? new();
@@ -181,7 +187,7 @@ internal class AgentConfig
             config.Model = envModel;
         if (int.TryParse(Environment.GetEnvironmentVariable("AGENT_MAX_TOKENS"), out var envMax))
             config.MaxTokens = envMax;
-        if (float.TryParse(Environment.GetEnvironmentVariable("AGENT_TEMPERATURE"), out var envTemp))
+        if (CliParser.ParseTemperature(Environment.GetEnvironmentVariable("AGENT_TEMPERATURE")) is { } envTemp)
             config.Temperature = envTemp;
         if (int.TryParse(Environment.GetEnvironmentVariable("AGENT_MODEL_TIMEOUT_SECONDS"), out var envModelTimeout))
             config.ModelTimeoutSeconds = envModelTimeout;
@@ -199,6 +205,8 @@ internal class AgentConfig
             config.CompactionThreshold = envCompact;
             config.CompactionThresholdConfigured = true;
         }
+        if (bool.TryParse(Environment.GetEnvironmentVariable("AGENT_UPDATE_CHECK_ENABLED"), out var envUpdateCheckEnabled))
+            config.UpdateCheckEnabled = envUpdateCheckEnabled;
         if (bool.TryParse(Environment.GetEnvironmentVariable("AGENT_AUTO_UPDATE_ENABLED"), out var envAutoUpdateEnabled))
             config.AutoUpdateEnabled = envAutoUpdateEnabled;
         if (Environment.GetEnvironmentVariable("AGENT_AUTO_UPDATE_SOURCE") is { Length: > 0 } envAutoUpdateSource)
@@ -574,7 +582,7 @@ internal class AgentConfig
                 break;
             case "TEMPERATURE":
             case "AGENT_TEMPERATURE":
-                if (float.TryParse(value, out var temperature))
+                if (CliParser.ParseTemperature(value) is { } temperature)
                     config.Temperature = temperature;
                 break;
             case "MODEL_TIMEOUT_SECONDS":
@@ -612,6 +620,11 @@ internal class AgentConfig
             case "SHELL_ALLOWED_COMMANDS":
             case "AGENT_SHELL_ALLOWED_COMMANDS":
                 config.ShellAllowedCommands = value.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+                break;
+            case "UPDATE_CHECK_ENABLED":
+            case "AGENT_UPDATE_CHECK_ENABLED":
+                if (bool.TryParse(value, out var updateCheckEnabled))
+                    config.UpdateCheckEnabled = updateCheckEnabled;
                 break;
             case "AUTO_UPDATE_ENABLED":
             case "AGENT_AUTO_UPDATE_ENABLED":
@@ -706,7 +719,9 @@ internal class AgentConfig
         foreach (var provider in Providers.Values.Where(p => p.UseSecureApiKeyStorage && !string.IsNullOrEmpty(p.ApiKey)))
         {
             var credentialStore = SecureCredentialStoreFactory.Create();
-            var success = credentialStore.StoreAsync($"api-key-{provider.Name}", provider.ApiKey!).GetAwaiter().GetResult();
+            var credentialName = $"api-key-{provider.Name}";
+            var success = credentialStore.StoreAsync(credentialName, provider.ApiKey!).GetAwaiter().GetResult()
+                && credentialStore.RetrieveAsync(credentialName).GetAwaiter().GetResult() == provider.ApiKey;
             if (success)
             {
                 providerKeyBackups[provider.Name] = provider.ApiKey!;
@@ -731,6 +746,7 @@ internal class AgentConfig
         {
             Tools,
             ShellAllowedCommands,
+            UpdateCheckEnabled,
             AutoUpdateEnabled,
             AutoUpdateSource,
             LoopDetectedMessage,

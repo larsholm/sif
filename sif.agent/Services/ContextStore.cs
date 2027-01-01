@@ -27,7 +27,7 @@ internal static class ContextStore
     private const int PreviewLength = 800;
     private static readonly object Lock = new();
     private static readonly JsonSerializerOptions JsonOptions = new() { WriteIndented = false };
-    private static string SessionId = DateTimeOffset.UtcNow.ToString("yyyyMMddHHmmss") + "_" + Guid.NewGuid().ToString("N")[..12];
+    private static string SessionId = NewSessionId();
 
     private static string RootParentPath
     {
@@ -206,6 +206,12 @@ internal static class ContextStore
         lock (Lock)
             SessionId = sessionId;
     }
+
+    /// <summary>Gives a new conversation its own store, separate from the previous one's.</summary>
+    public static void StartNewSession() => UseSession(NewSessionId());
+
+    private static string NewSessionId()
+        => DateTimeOffset.UtcNow.ToString("yyyyMMddHHmmss") + "_" + Guid.NewGuid().ToString("N")[..12];
 
     public static string GetSessionId()
     {

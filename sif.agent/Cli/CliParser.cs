@@ -1,3 +1,5 @@
+using System.Globalization;
+
 namespace sif.agent;
 
 /// <summary>
@@ -20,7 +22,7 @@ internal static class CliParser
                 else if (pendingFlag == "-m" || pendingFlag == "--model") opts.Model = arg;
                 else if (pendingFlag == "-u" || pendingFlag == "--base-url") opts.BaseUrl = arg;
                 else if (pendingFlag == "-k" || pendingFlag == "--api-key") opts.ApiKey = arg;
-                else if (pendingFlag == "-t" || pendingFlag == "--temperature") opts.Temperature = float.TryParse(arg, out var t) ? t : null;
+                else if (pendingFlag == "-t" || pendingFlag == "--temperature") opts.Temperature = ParseTemperature(arg);
                 else if (pendingFlag == "-max" || pendingFlag == "--max-tokens") opts.MaxTokens = int.TryParse(arg, out var m) ? m : null;
                 else if (pendingFlag == "--timeout" || pendingFlag == "--model-timeout") opts.ModelTimeoutSeconds = int.TryParse(arg, out var timeout) ? timeout : null;
                 else if (pendingFlag == "--tools") opts.Tools = arg.Split(',').Select(s => s.Trim()).ToArray();
@@ -55,6 +57,8 @@ internal static class CliParser
                 opts.ModelTimeoutSeconds = int.TryParse(arg["--model-timeout ".Length..].Trim(), out var timeout) ? timeout : null;
             else if (arg is "-n" or "--no-stream")
                 opts.NoStream = true;
+            else if (arg == "--no-hub")
+                opts.NoHub = true;
             else if (arg.StartsWith("-s="))
                 opts.SystemPrompt = arg[3..];
             else if (arg.StartsWith("--system="))
@@ -76,9 +80,9 @@ internal static class CliParser
             else if (arg.StartsWith("--api-key="))
                 opts.ApiKey = arg[11..];
             else if (arg.StartsWith("-t="))
-                opts.Temperature = float.TryParse(arg[3..], out var t) ? t : null;
+                opts.Temperature = ParseTemperature(arg[3..]);
             else if (arg.StartsWith("--temperature="))
-                opts.Temperature = float.TryParse(arg[14..], out var t2) ? t2 : null;
+                opts.Temperature = ParseTemperature(arg[14..]);
             else if (arg.StartsWith("-max="))
                 opts.MaxTokens = int.TryParse(arg[5..], out var m) ? m : null;
             else if (arg.StartsWith("--max-tokens="))
@@ -98,6 +102,16 @@ internal static class CliParser
             }
         }
         return opts;
+    }
+
+    /// <summary>
+    /// Parse a temperature with '.' as the decimal separator regardless of the current culture.
+    /// </summary>
+    public static float? ParseTemperature(string? value)
+    {
+        return float.TryParse(value?.Trim(), NumberStyles.Float, CultureInfo.InvariantCulture, out var temperature)
+            ? temperature
+            : null;
     }
 
     public static bool ParseThinkingArg(string arg)

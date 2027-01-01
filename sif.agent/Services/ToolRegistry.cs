@@ -15,18 +15,18 @@ namespace sif.agent;
 /// </summary>
 internal static class ToolRegistry
 {
-    private static readonly HashSet<string> TextFileExtensions = new(StringComparer.Ordinal)
-    {
-        ".cs", ".json", ".xml", ".txt", ".md", ".yaml", ".yml", ".sh", ".bash", ".py", ".js", ".ts", ".go", ".rs",
-        ".java", ".c", ".cpp", ".h", ".hpp", ".html", ".css", ".sql", ".toml", ".ini", ".cfg", ".conf", ".env",
-        ".nuspec", ".csproj", ".sln", ".editorconfig", ".gitignore", ".rb", ".php", ".pl", ".lua", ".swift", ".kt",
-        ".scala", ".r", ".m", ".mm", ".dart", ".v", ".sv", ".vhd", ".vhdl", ".asm", ".s", ".S", ".tex", ".bib",
-        ".csv", ".log", ".diff", ".patch", ".properties", ".gradle"
-    };
+    private const int BinarySniffBytes = 8192;
 
     public static List<OpenAI.Chat.ChatTool> GetTools(string[] enabled) => ToolSchemas.GetTools(enabled);
 
-    public static async Task<string> ExecuteAsync(string toolName, string argumentsJson, CancellationToken cancellationToken = default)
+    public static async Task<string> ExecuteAsync(string toolName, string argumentsJson, CancellationToken cancellationToken = default) =>
+        (await ExecuteWithImagesAsync(toolName, argumentsJson, cancellationToken)).Text;
+
+    /// <summary>
+    /// Runs a tool and returns its text together with any images it produced,
+    /// such as an image file returned by read.
+    /// </summary>
+    public static async Task<ToolOutput> ExecuteWithImagesAsync(string toolName, string argumentsJson, CancellationToken cancellationToken = default)
     {
         if (!JsonArgs.TryParseObject(argumentsJson, out var argsDoc, out var argsError))
             return $"Error: Tool '{toolName}' expected JSON object arguments. {argsError}";
@@ -37,8 +37,8 @@ internal static class ToolRegistry
 
             return toolName switch
             {
-                "bash" => await RunBashAsync(root, cancellationToken),
                 "read" => RunRead(root),
+                "bash" => await RunBashAsync(root, cancellationToken),
                 "edit" => RunEdit(root),
                 "write" => RunWrite(root),
                 "sleep" => await RunSleepAsync(root, cancellationToken),
@@ -90,6 +90,9 @@ internal static class ToolRegistry
         var name = JsonArgs.String(root, "", "name", "query", "q", "symbol");
         if (string.IsNullOrEmpty(name))
             return "Error: name is required.";
+        if (!string.IsNullOrWhiteSpace(path) &&
+            FileAccessPolicy.Authorize(ResolvePath(path), FileAccessKind.Read, "roslyn_find_symbols") is { } denied)
+            return denied;
 
         return await RoslynTools.FindSymbolsAsync(path, name);
     }
@@ -98,6 +101,9 @@ internal static class ToolRegistry
     {
         // Accept multiple parameter name formats: camelCase, snake_case, or projectFilePath
         var projectPath = JsonArgs.String(root, "", "path", "file", "project", "projectPath", "project_path", "projectFilePath", "solutionPath", "solution_path");
+        if (!string.IsNullOrWhiteSpace(projectPath) &&
+            FileAccessPolicy.Authorize(ResolvePath(projectPath), FileAccessKind.Read, "roslyn_get_diagnostics") is { } denied)
+            return denied;
 
         return await RoslynTools.GetDiagnosticsAsync(projectPath);
     }
@@ -129,6 +135,8 @@ internal static class ToolRegistry
 
             var port = JsonArgs.Int(root, 0, "port");
 
+            if (FileAccessPolicy.Authorize(path, FileAccessKind.Read, "serve") is { } denied)
+                return denied;
             if (!Directory.Exists(path))
                 return $"Error: Directory not found: {path}";
             if (port < 0 || port > 65535)
@@ -215,7 +223,7 @@ internal static class ToolRegistry
 
     private static async Task<string> RunBashAsync(JsonElement root, CancellationToken cancellationToken)
     {
-        var command = JsonArgs.String(root, "", "command", "cmd", "script", "shell", "input");
+        var command = JsonArgs.String(root, "", ToolArgumentNames.Command);
         if (string.IsNullOrWhiteSpace(command))
             return "Error: command is required.";
 
@@ -223,7 +231,7 @@ internal static class ToolRegistry
         limit = Math.Clamp(limit, 1000, 120000);
 
         // Parse timeout parameter (default 30s, max 600s, min 1s)
-        var timeoutSeconds = JsonArgs.Double(root, 30, "timeout", "timeoutSeconds", "timeout_seconds", "seconds");
+        var timeoutSeconds = JsonArgs.Double(root, 30, ToolArgumentNames.Timeout);
         if (double.IsNaN(timeoutSeconds) || double.IsInfinity(timeoutSeconds))
             return "Error: timeout must be a finite number.";
         if (timeoutSeconds < 1)
@@ -232,10 +240,9 @@ internal static class ToolRegistry
             return "Error: timeout must be at most 600 seconds (10 minutes).";
         var timeout = TimeSpan.FromSeconds(timeoutSeconds);
 
-        var firstWord = ShellCommandPolicy.GetFirstCommandWord(command);
-        var allowed = ShellCommandPolicy.GetAllowedShellCommands();
-        if (!ShellCommandPolicy.IsShellCommandAllowed(firstWord, allowed) && !ShellCommandPolicy.PromptToAllowShellCommand(firstWord, command))
-            return $"Error: Command '{firstWord}' not allowed.";
+        var assessment = ShellCommandPolicy.Assess(command);
+        if (assessment.RequiresApproval && !ShellCommandPolicy.PromptForApproval(assessment, command))
+            return $"Error: Command not allowed. {assessment.Describe()}";
 
         try
         {
@@ -509,46 +516,126 @@ internal static class ToolRegistry
         return bashScriptPath;
     }
 
-    private static string RunRead(JsonElement root)
+    private static ToolOutput RunRead(JsonElement root)
     {
-        var path = ResolvePath(JsonArgs.String(root, "", "path", "file", "filePath", "file_path", "filename"));
-        var skiplines = JsonArgs.Int(root, 0, "skiplines", "skipLines", "skip_lines", "skip", "offset");
-        var limit = JsonArgs.Int(root, 1000, "limit", "lines", "maxLines", "max_lines", "max");
+        var path = ResolvePath(JsonArgs.String(root, "", ToolArgumentNames.Path));
+        var skiplines = Math.Max(0, JsonArgs.Int(root, 0, ToolArgumentNames.SkipLines));
+        var limit = JsonArgs.Int(root, 1000, ToolArgumentNames.LineLimit);
         limit = Math.Clamp(limit, 1, 5000);
 
         if (string.IsNullOrWhiteSpace(path) || path == Environment.CurrentDirectory)
             return "Error: path is required.";
 
+        if (FileAccessPolicy.Authorize(path, FileAccessKind.Read, "read") is { } denied)
+            return denied;
+
+        if (Directory.Exists(path))
+            return $"Error: {path} is a directory, not a file. Use bash to list it.";
+
         if (!File.Exists(path))
             return $"Error: File not found: {path}";
 
-        var ext = Path.GetExtension(path).ToLowerInvariant();
+        if (ImageFiles.HasImageSignature(path) && ReadImage(path) is { } image)
+            return image;
 
-        if (TextFileExtensions.Contains(ext) || path.Contains(".gitignore") || path.Contains(".editorconfig") || path.Contains("Makefile") || path.Contains("Dockerfile") || path.Contains("Vagrantfile"))
+        if (LooksBinary(path))
         {
-            var lines = File.ReadAllLines(path);
-            if (lines.Length > skiplines) lines = lines.Skip(skiplines).ToArray();
-            if (lines.Length > limit) return string.Join('\n', lines.Take(limit)) + $"\n... ({lines.Length - limit} more lines; pass skiplines={skiplines + limit} to continue)";
-            return string.Join('\n', lines);
+            var ext = Path.GetExtension(path);
+            var size = new FileInfo(path).Length;
+            return $"Binary file ({(ext.Length > 0 ? ext.ToLowerInvariant() : "no extension")}, {size:N0} bytes)";
         }
 
-        var size = new FileInfo(path).Length;
-        return $"Binary file ({ext}, {size:N0} bytes)";
+        // Stream the file: only the requested lines are kept, but every line is
+        // counted so the model learns how much is left.
+        var taken = new List<string>(Math.Min(limit, 1024));
+        var total = 0;
+        foreach (var line in File.ReadLines(path))
+        {
+            if (total >= skiplines && taken.Count < limit)
+                taken.Add(line);
+            total++;
+        }
+
+        if (total == 0)
+            return "(empty file)";
+        if (skiplines >= total)
+            return $"(the file has {total:N0} lines; skiplines={skiplines} is past the end)";
+
+        var remaining = total - skiplines - taken.Count;
+        var text = string.Join('\n', taken);
+        return remaining > 0
+            ? text + $"\n... ({remaining} more lines; pass skiplines={skiplines + taken.Count} to continue)"
+            : text;
+    }
+
+    /// <summary>
+    /// Returns an image file as an image for the model to view, or null to
+    /// report the file as binary when it is not a complete supported image.
+    /// </summary>
+    private static ToolOutput? ReadImage(string path)
+    {
+        var ext = Path.GetExtension(path);
+        var kind = ext.Length > 0 ? ext.ToLowerInvariant() : "no extension";
+        var image = ImageFiles.TryLoad(path, out var error);
+        if (image is null)
+        {
+            var size = new FileInfo(path).Length;
+            if (size <= ImageFiles.MaxImageBytes)
+                return null;
+            return new ToolOutput($"Image file ({kind}, {ImageFiles.FormatSize(size)}): {error}");
+        }
+
+        return new ToolOutput(
+            $"Image file ({kind}, {image.Width}×{image.Height}, {ImageFiles.FormatSize(image.ByteCount)}). " +
+            "The image itself follows in the next message.",
+            [image]);
+    }
+
+    /// <summary>
+    /// Sniffs the start of the file, as git does: text with a UTF-16 or UTF-32 byte order mark
+    /// is text, a NUL byte means binary, and so does a high share of other control bytes.
+    /// </summary>
+    internal static bool LooksBinary(string path)
+    {
+        var buffer = new byte[BinarySniffBytes];
+        int read;
+        using (var stream = File.OpenRead(path))
+            read = stream.ReadAtLeast(buffer, buffer.Length, throwOnEndOfStream: false);
+
+        var sample = buffer.AsSpan(0, read);
+        if (sample.StartsWith((ReadOnlySpan<byte>)[0xff, 0xfe]) || sample.StartsWith((ReadOnlySpan<byte>)[0xfe, 0xff]) ||
+            sample.StartsWith((ReadOnlySpan<byte>)[0x00, 0x00, 0xfe, 0xff]))
+            return false;
+
+        if (sample.Contains((byte)0))
+            return true;
+
+        var control = 0;
+        foreach (var b in sample)
+        {
+            if (b < 0x20 && b is not ((byte)'\t' or (byte)'\n' or (byte)'\r' or 0x0c or 0x08 or 0x1b))
+                control++;
+        }
+
+        return read > 0 && control * 10 > read;
     }
 
     private static string RunEdit(JsonElement root)
     {
-        var path = ResolvePath(JsonArgs.String(root, "", "path", "file", "filePath", "file_path", "filename"));
+        var path = ResolvePath(JsonArgs.String(root, "", ToolArgumentNames.Path));
 
         // Accept multiple parameter name formats: camelCase or snake_case
-        var oldText = JsonArgs.String(root, "", "oldText", "old_text", "old", "search", "find", "target");
-        var newText = JsonArgs.String(root, "", "newText", "new_text", "new", "replacement", "replace", "with");
-        var replaceAll = JsonArgs.Bool(root, false, "replaceAll", "replace_all");
+        var oldText = JsonArgs.String(root, "", ToolArgumentNames.OldText);
+        var newText = JsonArgs.String(root, "", ToolArgumentNames.NewText);
+        var replaceAll = JsonArgs.Bool(root, false, ToolArgumentNames.ReplaceAll);
 
         // Validate inputs
         if (string.IsNullOrEmpty(path)) return "Error: path is required.";
         if (string.IsNullOrEmpty(oldText)) return "Error: oldText is required and must not be empty. The text to replace must be specified.";
-        
+
+        if (FileAccessPolicy.Authorize(path, FileAccessKind.Write, "edit") is { } denied)
+            return denied;
+
         if (!File.Exists(path)) return $"Error: File not found: {path}";
 
         // Warn (to the user only) if file is not in a git repository.
@@ -687,11 +774,14 @@ internal static class ToolRegistry
 
     private static string RunWrite(JsonElement root)
     {
-        var path = ResolvePath(JsonArgs.String(root, "", "path", "file", "filePath", "file_path", "filename"));
-        var content = JsonArgs.String(root, "", "content", "text", "data", "body", "value");
+        var path = ResolvePath(JsonArgs.String(root, "", ToolArgumentNames.Path));
+        var content = JsonArgs.String(root, "", ToolArgumentNames.Content);
 
         if (string.IsNullOrEmpty(path) || path == Environment.CurrentDirectory)
             return "Error: path is required.";
+
+        if (FileAccessPolicy.Authorize(path, FileAccessKind.Write, "write") is { } denied)
+            return denied;
 
         // Warn (to the user only) if file is not in a git repository.
         if (!IsPathInGitRepo(path))

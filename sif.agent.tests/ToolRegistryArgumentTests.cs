@@ -27,7 +27,7 @@ public sealed class ToolRegistryArgumentTests
 
         var result = await ToolRegistry.ExecuteAsync(
             "read",
-            $$"""{"filePath":"{{file}}","skip":1,"maxLines":"1"}""");
+            $$"""{"filePath":"{{JsonString(file)}}","skip":1,"maxLines":"1"}""");
 
         Assert.StartsWith("second", result);
     }
@@ -40,7 +40,7 @@ public sealed class ToolRegistryArgumentTests
 
         var result = await ToolRegistry.ExecuteAsync(
             "write",
-            $$"""{"file":"{{file}}","text":"hello from alias"}""");
+            $$"""{"file":"{{JsonString(file)}}","text":"hello from alias"}""");
 
         Assert.Contains("Wrote", result);
         Assert.Equal("hello from alias", await File.ReadAllTextAsync(file));
@@ -55,7 +55,7 @@ public sealed class ToolRegistryArgumentTests
 
         var result = await ToolRegistry.ExecuteAsync(
             "edit",
-            $$"""{"filePath":"{{file}}","search":"middle","replacement":"changed"}""");
+            $$"""{"filePath":"{{JsonString(file)}}","search":"middle","replacement":"changed"}""");
 
         Assert.Contains("Edited", result);
         Assert.Equal("before changed after", await File.ReadAllTextAsync(file));
@@ -162,10 +162,12 @@ public sealed class ToolRegistryArgumentTests
     [Fact]
     public async Task RoslynFindSymbolsAcceptsQueryAlias()
     {
+        // Tests run from bin/, so the repository is outside the working directory.
+        FileAccessPolicy.GrantForSession(RepositoryRoot(), FileAccessKind.Read);
         var project = Path.Combine(RepositoryRoot(), "sif.agent", "sif.agent.csproj");
         var result = await ToolRegistry.ExecuteAsync(
             "roslyn_find_symbols",
-            $$"""{"path":"{{project}}","query":"ToolRegistry"}""");
+            $$"""{"path":"{{JsonString(project)}}","query":"ToolRegistry"}""");
 
         Assert.Contains("ToolRegistry", result);
     }
@@ -173,10 +175,12 @@ public sealed class ToolRegistryArgumentTests
     [Fact]
     public async Task RoslynFindSymbolsAcceptsProjectDirectory()
     {
+        // Tests run from bin/, so the repository is outside the working directory.
+        FileAccessPolicy.GrantForSession(RepositoryRoot(), FileAccessKind.Read);
         var projectDirectory = Path.Combine(RepositoryRoot(), "sif.agent");
         var result = await ToolRegistry.ExecuteAsync(
             "roslyn_find_symbols",
-            $$"""{"path":"{{projectDirectory}}","query":"ToolRegistry"}""");
+            $$"""{"path":"{{JsonString(projectDirectory)}}","query":"ToolRegistry"}""");
 
         Assert.Contains("ToolRegistry", result);
     }
@@ -232,9 +236,13 @@ public sealed class ToolRegistryArgumentTests
             }
             """);
 
+        // MSBuildWorkspace does not restore. Since the .NET 11 SDK, an unrestored project resolves no
+        // framework references in a design-time build, so CS0029 would drown in "System not found" errors.
+        await RestoreAsync(dir);
+
         var result = await ToolRegistry.ExecuteAsync(
             "roslyn_get_diagnostics",
-            $$"""{"path":"{{dir}}"}""");
+            $$"""{"path":"{{JsonString(dir)}}"}""");
 
         Assert.Contains("CS0029", result);
         Assert.Contains("LoadFailures", result);
@@ -242,6 +250,23 @@ public sealed class ToolRegistryArgumentTests
         // Hidden-severity noise (e.g. CS8019 unnecessary using) must be filtered out.
         Assert.DoesNotContain("Hidden", result);
         Assert.DoesNotContain("CS8019", result);
+    }
+
+    private static string JsonString(string value) => JsonEncodedText.Encode(value).ToString();
+
+    private static async Task RestoreAsync(string directory)
+    {
+        var startInfo = new System.Diagnostics.ProcessStartInfo("dotnet", ["restore"])
+        {
+            WorkingDirectory = directory,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+        };
+        using var process = System.Diagnostics.Process.Start(startInfo)!;
+        var stdout = process.StandardOutput.ReadToEndAsync();
+        var stderr = process.StandardError.ReadToEndAsync();
+        await process.WaitForExitAsync();
+        Assert.True(process.ExitCode == 0, $"dotnet restore failed:\n{await stdout}\n{await stderr}");
     }
 
     private static string CreateTempDirectory()

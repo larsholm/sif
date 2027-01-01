@@ -46,4 +46,45 @@ public sealed class StreamingLoopDetectorTests
 
         Assert.Null(detected);
     }
+
+    [Fact]
+    public void OutputDetectorAllowsRepetitionFoundInOrdinaryFiles()
+    {
+        var zeros = string.Concat(Enumerable.Repeat("0, ", 1024));
+        var rows = string.Concat(Enumerable.Repeat("      <tr><td></td><td></td><td></td></tr>\n", 64));
+
+        Assert.NotNull(new StreamingLoopDetector().Append(zeros));
+        Assert.Null(StreamingLoopDetector.ForOutput().Append(zeros));
+        Assert.Null(StreamingLoopDetector.ForOutput().Append(rows));
+    }
+
+    [Theory]
+    [InlineData("function legalize(edge) { return flip(edge) ? legalize(next(edge)) : edge; }\\n")]
+    [InlineData(" ")]
+    [InlineData("\n")]
+    public void OutputDetectorStopsRunawayOutput(string repeated)
+    {
+        var detector = StreamingLoopDetector.ForOutput();
+        StreamRepetition? detected = null;
+        var streamed = 0;
+
+        while (detected is null && streamed < 20_000)
+        {
+            detected = detector.Append(repeated);
+            streamed += repeated.Length;
+        }
+
+        var repetition = Assert.IsType<StreamRepetition>(detected);
+        Assert.True(repetition.RepeatedCharacters >= StreamingLoopDetector.MinimumRepeatedOutputCharacters);
+    }
+
+    [Fact]
+    public void OutputDetectorStopsRepetitionOfLongBlocks()
+    {
+        var block = string.Join("\n", Enumerable.Range(1, 60).Select(line => $"const value{line} = compute({line * 7});"));
+        var detector = StreamingLoopDetector.ForOutput();
+
+        Assert.Null(detector.Append(string.Concat(Enumerable.Repeat(block, 4))));
+        Assert.NotNull(detector.Append(string.Concat(Enumerable.Repeat(block, 3))));
+    }
 }

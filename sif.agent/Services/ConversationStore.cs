@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text.Json.Serialization;
 
 namespace sif.agent.Services;
 
@@ -52,9 +53,16 @@ internal sealed class ConversationStore
         return store;
     }
 
-    public void Save(IReadOnlyList<ChatMessage> history)
+    /// <param name="history">The full conversation to persist.</param>
+    /// <param name="model">The model now answering this chat; omit to keep the recorded one.</param>
+    public void Save(IReadOnlyList<ChatMessage> history, string? model = null)
     {
-        var messages = history.Select(message => new StoredChatMessage(message.Role, message.Content, message.ToolCallId)).ToList();
+        var messages = history.Select(message => new StoredChatMessage(
+            message.Role,
+            message.Content,
+            message.ToolCallId,
+            message.Images.Count > 0 ? message.Images : null,
+            message.ToolCalls.Count > 0 ? message.ToolCalls : null)).ToList();
         var firstUserMessage = messages.FirstOrDefault(message =>
             message.Role.Equals("user", StringComparison.OrdinalIgnoreCase) &&
             !string.IsNullOrWhiteSpace(message.Content));
@@ -65,6 +73,7 @@ internal sealed class ConversationStore
             Status = ActiveStatus,
             MessageCount = messages.Count,
             Preview = MakePreview(messages),
+            Model = string.IsNullOrWhiteSpace(model) ? Session.Model : model,
             Title = firstUserMessage == null ? null : Session.Title ?? MakeTitle(firstUserMessage.Content),
             HasUserMessages = messages.Any(message =>
                 message.Role.Equals("user", StringComparison.OrdinalIgnoreCase))
@@ -76,6 +85,8 @@ internal sealed class ConversationStore
             WriteJsonAtomically(HistoryPath, messages);
             WriteJsonAtomically(MetadataPath, Session);
         }
+
+        SessionFeed.Publish(history, Session);
     }
 
     public void SetGoal(ConversationGoal? goal)
@@ -86,12 +97,24 @@ internal sealed class ConversationStore
             UpdatedAt = DateTimeOffset.UtcNow.ToString("O")
         };
         WriteMetadata();
+        SessionFeed.Publish(Session);
     }
 
     public void Close()
     {
         Session = Session with { Status = ClosedStatus, UpdatedAt = DateTimeOffset.UtcNow.ToString("O") };
         WriteMetadata();
+    }
+
+    /// <summary>
+    /// Closes this conversation, leaving its history and goal resumable, and returns
+    /// a new empty one with its own context store.
+    /// </summary>
+    public ConversationStore StartNew(string? model)
+    {
+        Close();
+        ContextStore.StartNewSession();
+        return Create(_rootPath, model);
     }
 
     public static IReadOnlyList<ConversationSession> List()
@@ -170,7 +193,7 @@ internal sealed class ConversationStore
                 return false;
             }
 
-            history = saved.Select(message => new ChatMessage(message.Role, message.Content, message.ToolCallId)).ToList();
+            history = saved.Select(message => new ChatMessage(message.Role, message.Content, message.ToolCallId, message.Images, message.ToolCalls)).ToList();
             if (!string.IsNullOrWhiteSpace(session.ContextSessionId))
                 ContextStore.UseSession(session.ContextSessionId);
             store = new ConversationStore(rootPath, session with { Status = ActiveStatus, Title = session.DisplayTitle });
@@ -319,4 +342,9 @@ internal sealed record ConversationSession(
     public string DisplayTitle => ConversationStore.MakeTitle(string.IsNullOrWhiteSpace(Title) ? Preview : Title);
 }
 
-internal sealed record StoredChatMessage(string Role, string Content, string? ToolCallId);
+internal sealed record StoredChatMessage(
+    string Role,
+    string Content,
+    string? ToolCallId,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] IReadOnlyList<ChatImage>? Images = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] IReadOnlyList<ModelRequestToolCall>? ToolCalls = null);

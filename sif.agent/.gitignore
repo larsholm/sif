@@ -27,3 +27,4 @@ nupkg/
 ## Temporary
 *.tmp
 *.log
+*.lscache

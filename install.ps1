@@ -18,7 +18,26 @@ Require-Command dotnet
 $packageId = "sif.agent"
 $extensionId = "sif.sif-vscode"
 $extensionVersion = "0.1.0"
-$archiveUrl = "$($RepoUrl.TrimEnd('/'))/archive/refs/heads/$Ref.zip"
+$RepoUrl = $RepoUrl.TrimEnd('/')
+$archiveUrl = "$RepoUrl/archive/refs/heads/$Ref.zip"
+
+# Pin the download to one commit and record it in the build, so sif can tell
+# when the ref has moved on and offer to update itself.
+$commit = ""
+if ($RepoUrl -match '^https://github\.com/([^/]+)/([^/]+?)(\.git)?$') {
+    try {
+        $commit = (Invoke-RestMethod -Uri "https://api.github.com/repos/$($Matches[1])/$($Matches[2])/commits/$Ref" `
+            -Headers @{ Accept = "application/vnd.github.sha" } -UserAgent "sif-install").Trim()
+        if ($commit -match '^[0-9a-f]{40}$') {
+            $archiveUrl = "$RepoUrl/archive/$commit.zip"
+        } else {
+            $commit = ""
+        }
+    } catch {
+        Write-Warning "Could not resolve the commit for $Ref; update checks will be unavailable."
+        $commit = ""
+    }
+}
 $tempDir = Join-Path ([System.IO.Path]::GetTempPath()) "sif-install-$([System.Guid]::NewGuid())"
 $archivePath = Join-Path $tempDir "sif.zip"
 $packageDir = Join-Path $tempDir "nupkg"
@@ -45,7 +64,10 @@ try {
     }
 
     Write-Host "Building package..."
-    dotnet pack (Join-Path $sourceDir.FullName "sif.agent/sif.agent.csproj") -c Release -o $packageDir
+    $buildProps = @("-p:SifInstallOrigin=source", "-p:SifSourceRepo=$RepoUrl", "-p:SifSourceRef=$Ref")
+    if ($commit) { $buildProps += "-p:SifSourceCommit=$commit" }
+    dotnet pack (Join-Path $sourceDir.FullName "sif.agent/sif.agent.csproj") -c Release -o $packageDir @buildProps
+    if ($LASTEXITCODE -ne 0) { throw "dotnet pack failed" }
 
     Write-Host "Installing as global tool..."
     $installedTools = dotnet tool list --global
